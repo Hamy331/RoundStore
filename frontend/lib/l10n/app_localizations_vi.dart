@@ -6787,6 +6787,15 @@ class AppLocalizationsVi extends AppLocalizations {
   String get feedVideoUnmute => 'Bật tiếng';
 
   @override
+  String get feedVideoFullscreen => 'Xem toàn màn hình';
+
+  @override
+  String get feedVideoReplay => 'Phát lại video';
+
+  @override
+  String get feedVideoSeek => 'Tua video';
+
+  @override
   String feedMediaLimit(int count) {
     return 'Mỗi bài tối đa $count ảnh hoặc video.';
   }

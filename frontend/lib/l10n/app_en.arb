@@ -3505,6 +3505,9 @@
   "feedVideoPause": "Pause video",
   "feedVideoMute": "Mute",
   "feedVideoUnmute": "Unmute",
+  "feedVideoFullscreen": "View full screen",
+  "feedVideoReplay": "Replay video",
+  "feedVideoSeek": "Seek",
   "feedMediaLimit": "Up to {count} photos or videos per post.",
   "@feedMediaLimit": {
     "placeholders": {

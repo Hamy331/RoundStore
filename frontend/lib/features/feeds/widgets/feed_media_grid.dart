@@ -31,8 +31,28 @@ class FeedMediaGrid extends StatelessWidget {
     return order;
   }
 
-  void _open(BuildContext context, int index) =>
-      showFeedMediaViewer(context, media, initialIndex: index);
+  void _open(
+    BuildContext context,
+    int index, {
+    Duration startAt = Duration.zero,
+    bool startMuted = false,
+  }) => showFeedMediaViewer(
+    context,
+    media,
+    initialIndex: index,
+    startAt: startAt,
+    startMuted: startMuted,
+  );
+
+  /// Video phát ngay trong bài, có nút mở trình xem để xem tiếp
+  Widget _inlineVideo(BuildContext context, int index, {bool fill = false}) =>
+      FeedVideoPlayer(
+        url: media[index].url,
+        poster: media[index].poster,
+        fill: fill,
+        onFullscreen: (position, muted) =>
+            _open(context, index, startAt: position, startMuted: muted),
+      );
 
   /// Ô thứ [slot] trong lưới; [large]: ô lớn trên cùng, video phát ngay ở đó
   Widget _tile(
@@ -48,7 +68,7 @@ class FeedMediaGrid extends StatelessWidget {
       // Phủ kín ô lớn (tỉ lệ ô khác tỉ lệ video), không để dải đen
       return SizedBox.expand(
         key: key,
-        child: FeedVideoPlayer(url: item.url, poster: item.poster, fill: true),
+        child: _inlineVideo(context, index, fill: true),
       );
     }
     final tile = item.isVideo
@@ -103,7 +123,7 @@ class FeedMediaGrid extends StatelessWidget {
       return ClipRRect(
         borderRadius: BorderRadius.circular(12),
         child: item.isVideo
-            ? FeedVideoPlayer(url: item.url, poster: item.poster)
+            ? _inlineVideo(context, 0)
             : GestureDetector(
                 key: const ValueKey('feed-media-0'),
                 onTap: () => _open(context, 0),
@@ -180,10 +200,17 @@ Future<void> showFeedMediaViewer(
   BuildContext context,
   List<FeedMedia> media, {
   int initialIndex = 0,
+  Duration startAt = Duration.zero,
+  bool startMuted = false,
 }) => Navigator.of(context, rootNavigator: true).push<void>(
   MaterialPageRoute(
     fullscreenDialog: true,
-    builder: (_) => FeedMediaViewer(media: media, initialIndex: initialIndex),
+    builder: (_) => FeedMediaViewer(
+      media: media,
+      initialIndex: initialIndex,
+      startAt: startAt,
+      startMuted: startMuted,
+    ),
   ),
 );
 
@@ -192,9 +219,15 @@ class FeedMediaViewer extends StatefulWidget {
     super.key,
     required this.media,
     this.initialIndex = 0,
+    this.startAt = Duration.zero,
+    this.startMuted = false,
   });
   final List<FeedMedia> media;
   final int initialIndex;
+
+  /// Vị trí và trạng thái tắt tiếng của video mở đầu (đang xem dở trong bài)
+  final Duration startAt;
+  final bool startMuted;
 
   @override
   State<FeedMediaViewer> createState() => _FeedMediaViewerState();
@@ -244,7 +277,14 @@ class _FeedMediaViewerState extends State<FeedMediaViewer> {
                           child: FeedVideoPlayer(
                             url: item.url,
                             poster: item.poster,
+                            fullscreen: true,
                             autoplay: index == widget.initialIndex,
+                            startAt: index == widget.initialIndex
+                                ? widget.startAt
+                                : Duration.zero,
+                            startMuted:
+                                index == widget.initialIndex &&
+                                widget.startMuted,
                           ),
                         )
                       : InteractiveViewer(

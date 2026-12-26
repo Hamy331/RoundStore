@@ -11586,6 +11586,24 @@ abstract class AppLocalizations {
   /// **'Unmute'**
   String get feedVideoUnmute;
 
+  /// No description provided for @feedVideoFullscreen.
+  ///
+  /// In en, this message translates to:
+  /// **'View full screen'**
+  String get feedVideoFullscreen;
+
+  /// No description provided for @feedVideoReplay.
+  ///
+  /// In en, this message translates to:
+  /// **'Replay video'**
+  String get feedVideoReplay;
+
+  /// No description provided for @feedVideoSeek.
+  ///
+  /// In en, this message translates to:
+  /// **'Seek'**
+  String get feedVideoSeek;
+
   /// No description provided for @feedMediaLimit.
   ///
   /// In en, this message translates to:

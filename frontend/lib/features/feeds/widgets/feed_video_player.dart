@@ -1,14 +1,16 @@
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 import 'package:restore/core/constants/app_colors.dart';
+import 'package:restore/core/constants/app_icons.dart';
 import 'package:restore/core/network/media_url.dart';
 import 'package:restore/l10n/app_localizations.dart';
 import 'package:restore/shared/widgets/app_local_image.dart';
 
 /// Video bài Bảng tin kiểu mạng xã hội: tải sẵn khung hình đầu (không tự phát
 /// trong danh sách), nút phát tròn ở giữa; đang phát thì chạm để dừng, có thanh
-/// tiến trình mảnh, thời gian còn lại và nút tắt / bật tiếng.
+/// tua, thời gian đã phát / tổng, nút tắt / bật tiếng và nút xem toàn màn hình.
 ///
 /// [compact]: ô trong lưới nhiều ảnh / video, chỉ hiện khung hình đầu (cắt vừa
 /// ô) với nút phát, chạm thì gọi [onTap] (mở trình xem toàn màn hình).
@@ -18,6 +20,9 @@ import 'package:restore/shared/widgets/app_local_image.dart';
 /// lấy khung hình đầu.
 /// [fill]: phủ kín khung cha (ô lớn trong lưới), cắt bớt mép video thay vì để
 /// dải đen; mặc định giữ đúng tỉ lệ video.
+/// [fullscreen]: đang ở trình xem toàn màn hình, không giới hạn chiều cao.
+/// [onFullscreen]: có thì hiện nút xem toàn màn hình; nhận vị trí đang phát và
+/// trạng thái tắt tiếng để xem tiếp qua [startAt], [startMuted].
 class FeedVideoPlayer extends StatefulWidget {
   const FeedVideoPlayer({
     super.key,
@@ -28,18 +33,27 @@ class FeedVideoPlayer extends StatefulWidget {
     this.autoplay = false,
     this.fill = false,
     this.onTap,
+    this.fullscreen = false,
+    this.onFullscreen,
+    this.startAt = Duration.zero,
+    this.startMuted = false,
   });
   final String url;
   final String? poster;
   final VideoPlayerController Function(Uri)? controllerBuilder;
-  final bool compact, autoplay, fill;
+  final bool compact, autoplay, fill, fullscreen, startMuted;
   final VoidCallback? onTap;
+  final void Function(Duration position, bool muted)? onFullscreen;
+  final Duration startAt;
   @override
   State<FeedVideoPlayer> createState() => _FeedVideoPlayerState();
 }
 
 /// Vị trí lấy khung hình đầu làm ảnh bìa trên web
 const _posterAt = Duration(milliseconds: 50);
+
+/// Bề ngang giải mã ảnh bìa
+const _posterWidth = 900;
 
 class _FeedVideoPlayerState extends State<FeedVideoPlayer>
     with WidgetsBindingObserver {
@@ -49,6 +63,30 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
 
   /// Người xem đã bấm phát (hoặc [FeedVideoPlayer.autoplay]): phát khi tải xong
   bool _wantPlay = false;
+
+  /// Tỉ lệ ảnh bìa: khung đúng cỡ từ đầu, bấm phát không bị nhảy khung
+  double? _posterAspect;
+  ImageStream? _posterStream;
+  late final _posterListener = ImageStreamListener((info, _) {
+    final aspect = info.image.width / info.image.height;
+    info.dispose();
+    if (mounted && aspect != _posterAspect) {
+      setState(() => _posterAspect = aspect);
+    }
+  }, onError: (_, _) {});
+
+  void _readPosterAspect() {
+    final poster = widget.poster;
+    final stream = poster == null || widget.compact || widget.fill
+        ? null
+        : AppLocalImage.provider(
+            poster,
+            cacheWidth: _posterWidth,
+          ).resolve(createLocalImageConfiguration(context));
+    if (stream?.key == _posterStream?.key) return;
+    _posterStream?.removeListener(_posterListener);
+    _posterStream = stream?..addListener(_posterListener);
+  }
 
   /// Tải sẵn video khi hiện: không có ảnh bìa (cần khung hình đầu) hoặc tự phát
   bool get _preload => widget.poster == null || widget.autoplay;
@@ -77,6 +115,11 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
     _controller = controller;
     try {
       await controller.initialize();
+      if (!mounted || controller != _controller) return;
+      if (widget.startMuted) await controller.setVolume(0);
+      if (widget.startAt > Duration.zero) {
+        await controller.seekTo(widget.startAt);
+      }
       if (!mounted || controller != _controller) return;
       if (_wantPlay && _visible) {
         await controller.play();
@@ -108,6 +151,19 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
     if (_failed || controller == null) _load();
   }
 
+  /// Dừng ở bài rồi mở trình xem, phát tiếp từ vị trí đang xem
+  void _openFullscreen() {
+    final value = _controller?.value;
+    _controller?.pause();
+    setState(() => _wantPlay = false);
+    widget.onFullscreen!(
+      value == null || value.position >= value.duration
+          ? Duration.zero
+          : value.position,
+      value?.volume == 0,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -124,6 +180,7 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _readPosterAspect();
     if (!TickerMode.valuesOf(context).enabled) _controller?.pause();
   }
 
@@ -135,6 +192,10 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
   @override
   void didUpdateWidget(FeedVideoPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.poster != widget.poster) {
+      _posterAspect = null;
+      _readPosterAspect();
+    }
     if (oldWidget.url != widget.url) {
       _generation++;
       _controller?.dispose();
@@ -154,6 +215,7 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
   void dispose() {
     _generation++;
     WidgetsBinding.instance.removeObserver(this);
+    _posterStream?.removeListener(_posterListener);
     _controller?.dispose();
     super.dispose();
   }
@@ -228,7 +290,8 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
     }
     final aspect = ready && controller.value.aspectRatio > 0
         ? controller.value.aspectRatio
-        : 16 / 9;
+        : _posterAspect ?? 16 / 9;
+    final onFullscreen = widget.onFullscreen == null ? null : _openFullscreen;
     final body = _failed
         ? Center(
             child: TextButton.icon(
@@ -249,7 +312,7 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
                   width: double.infinity,
                   height: double.infinity,
                   fit: widget.fill ? BoxFit.cover : BoxFit.contain,
-                  cacheWidth: 900,
+                  cacheWidth: _posterWidth,
                 ),
               Center(
                 child: _wantPlay
@@ -260,6 +323,16 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
                         onTap: _play,
                       ),
               ),
+              if (onFullscreen != null)
+                Positioned(
+                  right: 4,
+                  bottom: 4,
+                  child: _ControlButton(
+                    tooltip: l.feedVideoFullscreen,
+                    icon: AppIcons.expand,
+                    onPressed: onFullscreen,
+                  ),
+                ),
             ],
           )
         : ValueListenableBuilder<VideoPlayerValue>(
@@ -269,6 +342,7 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
               value: value,
               play: _play,
               fill: widget.fill,
+              onFullscreen: onFullscreen,
             ),
           );
     if (widget.fill) {
@@ -277,25 +351,29 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer>
         child: SizedBox.expand(child: body),
       );
     }
+    // Video dọc trong bài không chiếm cả màn: giới hạn theo chiều cao màn hình
+    final maxHeight = widget.fullscreen
+        ? double.infinity
+        : math.min(520.0, MediaQuery.sizeOf(context).height * 0.7);
     return ColoredBox(
       color: Colors.black,
       child: ConstrainedBox(
-        // Video dọc không chiếm cả màn: giới hạn chiều cao, hai bên nền đen
-        constraints: const BoxConstraints(maxHeight: 520),
+        constraints: BoxConstraints(maxHeight: maxHeight),
         child: AspectRatio(aspectRatio: aspect, child: body),
       ),
     );
   }
 }
 
-/// Video đã tải: chạm để dừng / phát, nút phát ở giữa khi dừng, thời gian còn
-/// lại, tắt tiếng và thanh tiến trình mảnh ở đáy
+/// Video đã tải: chạm để dừng / phát, nút phát ở giữa khi dừng (phát lại khi đã
+/// hết), thanh điều khiển ở đáy
 class _Playing extends StatelessWidget {
   const _Playing({
     required this.controller,
     required this.value,
     required this.play,
     this.fill = false,
+    this.onFullscreen,
   });
   final VideoPlayerController controller;
   final VideoPlayerValue value;
@@ -303,12 +381,13 @@ class _Playing extends StatelessWidget {
 
   /// Phủ kín khung (cắt mép video), các nút vẫn nằm trong khung
   final bool fill;
+  final VoidCallback? onFullscreen;
 
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context)!;
-    final muted = value.volume == 0;
-    final left = value.duration - value.position;
+    final ended =
+        value.duration > Duration.zero && value.position >= value.duration;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -334,44 +413,19 @@ class _Playing extends StatelessWidget {
           Center(
             child: _PlayCircle(
               key: const ValueKey('feed-video-play'),
-              tooltip: l.feedVideoPlay,
+              tooltip: ended ? l.feedVideoReplay : l.feedVideoPlay,
+              icon: ended ? Icons.replay_rounded : Icons.play_arrow_rounded,
               onTap: play,
             ),
           ),
         Positioned(
-          left: 8,
-          bottom: 12,
-          child: _TimeBadge(left.isNegative ? Duration.zero : left),
-        ),
-        Positioned(
-          right: 4,
-          bottom: 6,
-          child: IconButton(
-            tooltip: muted ? l.feedVideoUnmute : l.feedVideoMute,
-            style: IconButton.styleFrom(
-              backgroundColor: Colors.black45,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(32, 32),
-              padding: EdgeInsets.zero,
-            ),
-            iconSize: 18,
-            onPressed: () => controller.setVolume(muted ? 1 : 0),
-            icon: Icon(muted ? Icons.volume_off : Icons.volume_up),
-          ),
-        ),
-        Positioned(
           left: 0,
           right: 0,
           bottom: 0,
-          child: VideoProgressIndicator(
-            controller,
-            allowScrubbing: true,
-            padding: EdgeInsets.zero,
-            colors: const VideoProgressColors(
-              playedColor: AppColors.primary,
-              bufferedColor: Colors.white38,
-              backgroundColor: Colors.white24,
-            ),
+          child: _Controls(
+            controller: controller,
+            value: value,
+            onFullscreen: onFullscreen,
           ),
         ),
       ],
@@ -379,10 +433,152 @@ class _Playing extends StatelessWidget {
   }
 }
 
+/// Thanh điều khiển ở đáy: thanh tua, thời gian đã phát / tổng, tắt tiếng, xem
+/// toàn màn hình. Đang kéo thì thời gian chạy theo ngón tay, thả ra mới tua.
+class _Controls extends StatefulWidget {
+  const _Controls({
+    required this.controller,
+    required this.value,
+    this.onFullscreen,
+  });
+  final VideoPlayerController controller;
+  final VideoPlayerValue value;
+  final VoidCallback? onFullscreen;
+
+  @override
+  State<_Controls> createState() => _ControlsState();
+}
+
+class _ControlsState extends State<_Controls> {
+  /// Vị trí đang kéo tới (mili giây); null khi không kéo
+  double? _drag;
+
+  Future<void> _seek(double target) async {
+    await widget.controller.seekTo(Duration(milliseconds: target.round()));
+    // Người xem kéo tiếp trong lúc tua thì giữ vị trí mới
+    if (mounted && _drag == target) setState(() => _drag = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context)!;
+    final value = widget.value;
+    final muted = value.volume == 0;
+    final total = value.duration.inMilliseconds.toDouble();
+    final position = math.min(
+      _drag ?? value.position.inMilliseconds.toDouble(),
+      total,
+    );
+    String time(double ms) => _clock(Duration(milliseconds: ms.round()));
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Colors.black54],
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            height: 28,
+            child: SliderTheme(
+              data: const SliderThemeData(
+                trackHeight: 4,
+                activeTrackColor: AppColors.primary,
+                inactiveTrackColor: Colors.white38,
+                thumbColor: AppColors.primary,
+                thumbShape: RoundSliderThumbShape(enabledThumbRadius: 7),
+                overlayShape: RoundSliderOverlayShape(overlayRadius: 12),
+              ),
+              child: Semantics(
+                label: l.feedVideoSeek,
+                child: Slider(
+                  key: const ValueKey('feed-video-seek'),
+                  max: total > 0 ? total : 1,
+                  value: position,
+                  semanticFormatterCallback: time,
+                  onChanged: total > 0
+                      ? (target) => setState(() => _drag = target)
+                      : null,
+                  onChangeEnd: _seek,
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 4, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${time(position)} / ${time(total)}',
+                    maxLines: 1,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                _ControlButton(
+                  tooltip: muted ? l.feedVideoUnmute : l.feedVideoMute,
+                  icon: muted ? Icons.volume_off : Icons.volume_up,
+                  onPressed: () => widget.controller.setVolume(muted ? 1 : 0),
+                ),
+                if (widget.onFullscreen != null)
+                  _ControlButton(
+                    tooltip: l.feedVideoFullscreen,
+                    icon: AppIcons.expand,
+                    onPressed: widget.onFullscreen,
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Nút nhỏ trên thanh điều khiển video
+class _ControlButton extends StatelessWidget {
+  const _ControlButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: tooltip,
+    style: IconButton.styleFrom(
+      backgroundColor: Colors.black45,
+      foregroundColor: Colors.white,
+      minimumSize: const Size(34, 34),
+      padding: EdgeInsets.zero,
+    ),
+    iconSize: 19,
+    onPressed: onPressed,
+    icon: Icon(icon),
+  );
+}
+
 /// Nút phát tròn mờ ở giữa video
 class _PlayCircle extends StatelessWidget {
-  const _PlayCircle({super.key, required this.tooltip, this.onTap});
+  const _PlayCircle({
+    super.key,
+    required this.tooltip,
+    this.icon = Icons.play_arrow_rounded,
+    this.onTap,
+  });
   final String tooltip;
+  final IconData icon;
   final VoidCallback? onTap;
 
   @override
@@ -396,24 +592,29 @@ class _PlayCircle extends StatelessWidget {
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onTap,
-        child: const SizedBox(
+        child: SizedBox(
           width: 60,
           height: 60,
-          child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 38),
+          child: Icon(icon, color: Colors.white, size: 38),
         ),
       ),
     ),
   );
 }
 
-/// Thời lượng / thời gian còn lại dạng 0:42
+/// Thời gian dạng 0:42
+String _clock(Duration duration) {
+  final seconds = (duration.inMilliseconds + 500) ~/ 1000;
+  return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+}
+
+/// Thời lượng trên ô video trong lưới
 class _TimeBadge extends StatelessWidget {
   const _TimeBadge(this.duration);
   final Duration duration;
 
   @override
   Widget build(BuildContext context) {
-    final seconds = (duration.inMilliseconds + 500) ~/ 1000;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
@@ -421,7 +622,7 @@ class _TimeBadge extends StatelessWidget {
         borderRadius: BorderRadius.circular(4),
       ),
       child: Text(
-        '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}',
+        _clock(duration),
         style: const TextStyle(
           color: Colors.white,
           fontSize: 11,
