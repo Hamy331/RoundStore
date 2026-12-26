@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { RAG_CONFIG } from '../rag.config.js';
 import { prisma } from '../../../../lib/prisma.js';
 import { AppError } from '../../../../common/errors/app-error.js';
 import { audit } from '../../../../common/audit/admin-audit.js';
@@ -13,7 +14,7 @@ export async function beginIndex(documentId: string, version: Date) {
     const index = await tx.aiKnowledgeIndex.upsert({ where: { documentId }, create: { documentId }, update: {} });
     if (index.busyUntil && index.busyUntil > new Date()) throw new AppError(409, 'AI_INDEX_BUSY', 'Tài liệu đang được lập chỉ mục.');
     const lease = randomUUID();
-    await tx.aiKnowledgeIndex.update({ where: { documentId }, data: { lease, status: 'INDEXING', errorCode: null, busyUntil: new Date(Date.now() + 180_000) } });
+    await tx.aiKnowledgeIndex.update({ where: { documentId }, data: { lease, status: 'INDEXING', errorCode: null, busyUntil: new Date(Date.now() + RAG_CONFIG.indexing.leaseMs) } });
     return lease;
   });
 }

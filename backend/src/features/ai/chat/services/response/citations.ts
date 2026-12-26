@@ -1,6 +1,6 @@
-import { lexicalVector } from '../../rag/services/lexical.service.js';
-import type { CitedSource } from '../chat.type.js';
-import type { Source } from '../../shared/ai.type.js';
+import { lexicalVector } from '../../../rag/services/lexical.service.js';
+import type { CitedSource } from '../../chat.type.js';
+import type { Source } from '../../../shared/ai.type.js';
 
 /** [nguồn:id] hoặc [nguồn:id1, id2]. Gemini đặt dấu này sau mỗi kết luận theo chat-system.md. */
 const CITATION = /\[(?:nguồn|source):([^\]]+)\]/gi;

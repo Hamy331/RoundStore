@@ -7,8 +7,9 @@ import { PASSWORD, resetDatabase, seedFixtures } from './support/database.js';
 import { ApiClient } from './support/api-client.js';
 import { prisma } from '../../src/lib/prisma.js';
 import { AppError } from '../../src/common/errors/app-error.js';
+import { SCOPES } from '../../src/features/ai/chat/services/guards/input-guard.js';
 import { send } from '../../src/features/ai/chat/services/chat.service.js';
-import { ToolSession } from '../../src/features/ai/chat/services/chat-tools.js';
+import { ToolSession } from '../../src/features/ai/chat/services/tools/chat-tools.js';
 import * as conversations from '../../src/features/ai/chat/repositories/chat.repository.js';
 import { indexDocument, retrieve } from '../../src/features/ai/rag/services/rag.service.js';
 import type { AiProvider, Content } from '../../src/features/ai/shared/ai.type.js';
@@ -74,15 +75,9 @@ test('completed request replay does not call provider or spend quota; follow-up 
   assert.equal((await api.delete(`/ai/assistant/conversations/${id}`, { token: seller })).status, 404);
 });
 
-test('a shopping request is redacted before extraction, persistence and replay', async () => {
+test('a shopping request is redacted before tool selection, persistence and replay', async () => {
   const conversationId = randomUUID();
-  const seen: unknown[] = [];
-  const provider: AiProvider = Object.assign(new ScriptedProvider(), {
-    async extractNeeds(input: unknown) {
-      seen.push(input);
-      return { intent: 'shopping', slots: { query: 'bàn' }, newSearch: true, searchNow: false };
-    },
-  });
+  const provider = new ScriptedProvider([call('search_listings', { q: 'bàn', askBudget: true })]);
   const request = {
     userId: 'user-buyer', conversationId, requestId: randomUUID(), provider,
     message: 'Tìm bàn giúp tôi, email buyer@example.com',
@@ -92,8 +87,32 @@ test('a shopping request is redacted before extraction, persistence and replay',
   assert.equal(saved.input, 'Tìm bàn giúp tôi, email [EMAIL]');
   assert.doesNotMatch(JSON.stringify(saved), /buyer@example\.com/);
   assert.deepEqual(await send(request), reply);
-  assert.equal(seen.length, 1);
-  assert.equal((seen[0] as { message: string }).message, saved.input);
+  assert.equal(provider.inputs.length, 1);
+  assert.equal(provider.inputs[0].at(-1)?.parts.at(-1)?.text, saved.input);
+  assert.doesNotMatch(JSON.stringify(provider.inputs), /buyer@example\.com/);
+});
+
+test('the saved turn and returned reply are masked, including replay of legacy data', async () => {
+  const id = randomUUID(), requestId = randomUUID();
+  const input = 'Tìm bàn cho person@example.com';
+  const { lease } = await conversations.begin('user-buyer', id, requestId, input);
+  const reply = await conversations.finish(id, lease!, requestId, input,
+    { text: 'Liên hệ 0901234567', listings: [], sources: [] },
+    [{ role: 'user', parts: [{ text: input }] }],
+    { version: 1, intent: 'shopping', slots: { query: 'person@example.com' }, pending: null, results: [], selected: [], unclearCount: 0 });
+  const saved = await prisma.aiTurn.findFirstOrThrow({ where: { conversationId: id } });
+  const conversation = await conversations.owned('user-buyer', id);
+  assert.equal(reply.text, 'Liên hệ [PHONE]');
+  assert.deepEqual(saved.response, reply);
+  assert.doesNotMatch(JSON.stringify({ saved, conversation }), /person@example\.com|0901234567/);
+
+  // Mô phỏng bản ghi có từ trước khi che thông tin.
+  await prisma.aiTurn.update({ where: { id: saved.id }, data: { response: {
+    text: 'person@example.com', listings: [], sources: [],
+  } } });
+  const cached = await conversations.begin('user-buyer', id, requestId, input);
+  assert.equal(cached.cached?.text, '[EMAIL]');
+  await assert.rejects(conversations.begin('user-buyer', id, requestId, 'Tìm ghế'), { code: 'AI_REQUEST_CHANGED' });
 });
 
 test('SSE replay returns only the committed answer and retains ownership and authentication guards', async () => {
@@ -214,15 +233,12 @@ test('RAG rejects document changed while embedding and serializes indexing by do
 
 test('prompt redirects discard tool data and preserve the shopping state across turns', async t => {
   const conversationId = randomUUID();
-  const provider = Object.assign(new ScriptedProvider([
+  const provider = new ScriptedProvider([
+    call('search_listings', { q: 'ghế', askBudget: true }),
     call('search_knowledge', { query: 'Chính sách' }),
     { role: 'model', parts: [{ text: '[TỪ CHỐI] Nội dung không được lưu.' }] },
     { role: 'model', parts: [{ text: '[HỎI LẠI]' }] },
-  ]), {
-    async extractNeeds() {
-      return { intent: 'shopping', slots: { query: 'ghế' }, newSearch: true, searchNow: false };
-    },
-  });
+  ]);
   t.mock.method(ToolSession.prototype, 'execute', async function(this: ToolSession, tool: string) {
     assert.equal(tool, 'search_knowledge');
     this.knowledge = [{ id: 'test-source', documentId: 'test-document', title: 'Test', text: 'Văn bản chỉ dùng trong kiểm thử' }];
@@ -232,7 +248,7 @@ test('prompt redirects discard tool data and preserve the shopping state across 
   await ask('Tìm ghế');
   const before = await conversations.owned('user-buyer', conversationId);
   const refusal = await ask('Chính sách này là gì?');
-  assert.match(refusal.text, /RoundStore/);
+  assert.ok(SCOPES.includes(refusal.text));
   assert.deepEqual(refusal.sources, []);
   assert.deepEqual((await conversations.owned('user-buyer', conversationId)).state, before.state);
   const clarification = await ask('Chính sách khác?');
@@ -244,11 +260,13 @@ test('prompt redirects discard tool data and preserve the shopping state across 
 
 test('resuming shopping restores the budget but clears the old selection when new results arrive', async t => {
   const conversationId = randomUUID();
-  const provider = Object.assign(new ScriptedProvider(), {
-    async extractNeeds() {
-      return { intent: 'shopping', slots: { query: 'bàn', maxPrice: '1000000' }, newSearch: true, searchNow: true };
-    },
-  });
+  const answer: Content = { role: 'model', parts: [{ text: 'Bàn.' }] };
+  const provider = new ScriptedProvider([
+    call('search_listings', { q: 'bàn', maxPrice: '1000000' }), answer,
+    call('listing_details', { ids: ['desk-1'] }), answer,
+    call('search_listings', { q: '', refine: true }), answer,
+    { role: 'model', parts: [{ text: '[HỎI LẠI]' }] },
+  ]);
   let searches = 0;
   t.mock.method(ToolSession.prototype, 'execute', async function(this: ToolSession, tool: string, args: { maxPrice?: string }) {
     if (tool === 'search_listings') {
@@ -269,6 +287,6 @@ test('resuming shopping restores the budget but clears the old selection when ne
   assert.equal(resumed.listings[0].id, 'desk-2');
   const after = await conversations.owned('user-buyer', conversationId);
   assert.deepEqual((after.state as { selected: string[] }).selected, []);
-  assert.match((await ask('rẻ hơn chút')).text, /sản phẩm nào/);
+  assert.match((await ask('rẻ hơn chút')).text, /Bạn muốn tìm sản phẩm/);
   assert.equal(searches, 2);
 });

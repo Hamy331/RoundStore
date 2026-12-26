@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { redact, redactValue } from '../../../../../../src/common/security/redaction.js';
-import { inputReply, localDecision, requiredTools, CLARIFY, HELLOS, PRIVATE, SCOPES } from '../../../../../../src/features/ai/chat/services/chat-intent.js';
-import { emptyState } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
-import { READ_POLICY } from '../../../../../../src/features/ai/chat/services/citations.js';
-import { NO_EVIDENCE, referencesMatch, guardedAnswer, type Evidence } from '../../../../../../src/features/ai/chat/services/reply-guard.js';
-import { runConversation } from '../../../../../../src/features/ai/chat/services/chat-conversation.js';
-import { declarations } from '../../../../../../src/features/ai/chat/services/chat-tools.js';
+import { inputReply, localDecision, CLARIFY, HELLOS, PRIVATE, SCOPES } from '../../../../../../src/features/ai/chat/services/guards/input-guard.js';
+import { emptyState } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
+import { READ_POLICY } from '../../../../../../src/features/ai/chat/services/response/citations.js';
+import { NO_EVIDENCE, referencesMatch, guardedAnswer, type Evidence } from '../../../../../../src/features/ai/chat/services/guards/reply-guard.js';
+import { runConversation } from '../../../../../../src/features/ai/chat/services/conversation/chat-conversation.js';
+import { declarations } from '../../../../../../src/features/ai/chat/services/tools/chat-tools.js';
 import { GeminiProvider } from '../../../../../../src/features/ai/shared/gemini.provider.js';
 import type { AiProvider, Content } from '../../../../../../src/features/ai/shared/ai.type.js';
 
@@ -64,7 +64,7 @@ test('questions about another person are refused in code, by role or by name', (
 });
 test('quota answers always say whose account they describe', async () => {
   const quota = { plan: { name: 'Free' }, remaining: { drafts: 2 } };
-  const ask = (answer: string) => runConversation({ provider: fake([call('my_quota', {}), text(answer)]), history: [], message: 'hạn mức của minh anh còn mấy tin nháp', declarations, scope: ['my_quota'], execute: async () => quota, signal: signal() });
+  const ask = (answer: string) => runConversation({ provider: fake([call('my_quota', {}), text(answer)]), history: [], message: 'hạn mức của minh anh còn mấy tin nháp', declarations, execute: async () => quota, signal: signal() });
   assert.equal((await ask('Còn 2 tin nháp.')).text, 'Theo tài khoản của bạn:\nCòn 2 tin nháp.');
   assert.equal((await ask('Tài khoản của bạn còn 2 tin nháp.')).text, 'Tài khoản của bạn còn 2 tin nháp.');
 });
@@ -75,11 +75,10 @@ test('greetings with an addressee or particle get a greeting, not a clarificatio
   for (const q of ['Chào bạn, tìm iPhone dưới 10 triệu', 'chào bạn mình cần mua laptop']) assert.equal(inputReply(q, true), undefined);
 });
 test('clarifies vague shopping, preserves short follow-ups, accents and product codes', () => {
-  assert.match(inputReply('Tìm điện thoại', false)!, /bao nhiêu/);
+  assert.equal(inputReply('Tìm điện thoại', false), undefined);
   for (const q of ['Rẻ hơn', 'cái thứ hai']) {
     assert.equal(inputReply(q, true), undefined);
     assert.match(inputReply(q, false)!, /sản phẩm nào/);
-    assert.ok(requiredTools(q, history).includes('listings'));
   }
   for (const q of ['ipone cu 5tr', 'S23', 'máy ảnh', 'gỗ']) assert.equal(inputReply(q, true), undefined);
 });
@@ -109,7 +108,7 @@ test('no factual price, quota or policy answer without its own current evidence'
     });
     assert.equal(result.text, NO_EVIDENCE);
   }
-  assert.equal(await guardedAnswer(fake([]), 'Hạn mức của tôi?', requiredTools('Hạn mức của tôi?', []), 'Còn 5 tin.', evidence, signal()), NO_EVIDENCE);
+  assert.equal(await guardedAnswer(fake([]), 'Hạn mức của tôi?', 'Hạn mức còn 5 tin.', [], signal()), NO_EVIDENCE);
 });
 test('empty search does not produce an invented product or claim there is no inventory', async () => {
   const result = await runConversation({
@@ -132,29 +131,29 @@ test('exact money normalization rejects made-up prices, quotas, identifiers and 
   assert.equal(referencesMatch('7. Còn 99 tin', evidence), false);
 });
 test('semantic verification failure falls back to returned facts, not invented specs', async () => {
-  const result = await guardedAnswer(fake([], async () => false), 'Tìm Samsung', requiredTools('Tìm Samsung', []), 'Samsung này có camera chuyên nghiệp.', evidence, signal());
+  const result = await guardedAnswer(fake([], async () => false), 'Tìm Samsung', 'Samsung này có camera chuyên nghiệp.', evidence, signal());
   assert.ok(result.includes(product.title)); assert.ok(result.includes('2.000.000'));
   assert.ok(!result.includes('camera chuyên nghiệp'));
-  const failed = await guardedAnswer(fake([], async () => { throw new Error('timeout'); }), 'Tìm Samsung', requiredTools('Tìm Samsung', []), 'Đây là máy tốt nhất.', evidence, signal());
+  const failed = await guardedAnswer(fake([], async () => { throw new Error('timeout'); }), 'Tìm Samsung', 'Đây là máy tốt nhất.', evidence, signal());
   assert.ok(!failed.includes('tốt nhất'));
 });
 test('valid source citations and supported answer pass verification; fabricated source cannot', async () => {
   const sources: Evidence[] = [{ tool: 'search_knowledge', data: { sources: [{ id: 'policy-1', title: 'Trả hàng', text: 'Người mua cần liên hệ người bán.' }] } }];
   const valid = 'Theo tài liệu, bạn cần liên hệ người bán. [nguồn:policy-1]';
-  assert.equal(await guardedAnswer(fake([]), 'Chính sách trả hàng?', requiredTools('Chính sách trả hàng?', []), valid, sources, signal()), valid);
-  const invalid = await guardedAnswer(fake([], async () => assert.fail('Verifier must not approve invalid citation')), 'Chính sách trả hàng?', requiredTools('Chính sách trả hàng?', []), '[nguồn:not-real] Hoàn tiền ngay.', sources, signal());
+  assert.equal(await guardedAnswer(fake([]), 'Chính sách trả hàng?', valid, sources, signal()), valid);
+  const invalid = await guardedAnswer(fake([], async () => assert.fail('Verifier must not approve invalid citation')), 'Chính sách trả hàng?', '[nguồn:not-real] Hoàn tiền ngay.', sources, signal());
   assert.ok(!invalid.includes('not-real')); assert.equal(invalid, READ_POLICY);
 });
 test('a policy answer may talk about prices and buyers without listing data, but not invent an amount', async () => {
   const sources: Evidence[] = [{ tool: 'search_knowledge', data: { sources: [{ id: 'policy-1', title: 'Xu', text: '- Giá Đẩy tin 3 ngày: Xe cộ 55.000 xu.' }] } }];
-  const ask = (answer: string) => guardedAnswer(fake([]), 'Đẩy tin xe máy 3 ngày hết bao nhiêu xu?', ['search_knowledge'], answer, sources, signal());
+  const ask = (answer: string) => guardedAnswer(fake([]), 'Đẩy tin xe máy 3 ngày hết bao nhiêu xu?', answer, sources, signal());
   const valid = 'Giá Đẩy tin 3 ngày cho người mua dịch vụ nhóm Xe cộ là 55.000 xu [nguồn:policy-1].';
   assert.equal(await ask(valid), valid);
   assert.equal(await ask('Giá Đẩy tin 3 ngày là 45.000 xu [nguồn:policy-1].'), READ_POLICY);
 });
 test('a policy answer drops only the lines that do not match the documents', async () => {
   const sources: Evidence[] = [{ tool: 'search_knowledge', data: { sources: [{ id: 'p1', title: 'Đánh giá', text: 'Đánh giá trong 30 ngày. Sửa được trước khi công khai. Mỗi người 1 lần. Gói Professional có thống kê.' }] } }];
-  const ask = (answer: string, verdict: boolean | number[] = true) => guardedAnswer(fake([], async () => verdict), 'Chính sách đánh giá?', ['search_knowledge'], answer, sources, signal());
+  const ask = (answer: string, verdict: boolean | number[] = true) => guardedAnswer(fake([], async () => verdict), 'Chính sách đánh giá?', answer, sources, signal());
   const [intro, days, edit, once] = ['Các điểm chính:', '- Đánh giá trong 30 ngày [nguồn:p1].', '- Sửa được trước khi công khai [nguồn:p1].', '- Mỗi người 1 lần [nguồn:p1].'];
   const all = [intro, days, edit, once].join('\n');
   assert.equal(await ask(all), all);
@@ -175,13 +174,13 @@ test('a policy answer drops only the lines that do not match the documents', asy
 test('asking the same question again in one chat searches again instead of giving up', async () => {
   const sources = [{ id: 'p1', documentId: 'd1', title: 'Đánh giá', text: 'Đánh giá trong 30 ngày.' }];
   const answer = 'Bạn đánh giá trong 30 ngày [nguồn:p1].';
-  const forced: (boolean | undefined)[] = [];
+  const forced: (string | undefined)[] = [];
   let executed = 0;
   const ask = (answers: Content[]) => {
     const p = fake(answers), generate = p.generate;
     p.generate = (...args) => { forced.push(args[3]); return generate(...args); };
     return runConversation({
-      provider: p, message: 'Cho tôi hỏi về chính sách đánh giá', declarations, scope: ['search_knowledge'], signal: signal(),
+      provider: p, message: 'Cho tôi hỏi về chính sách đánh giá', declarations, signal: signal(),
       // Lượt trước đã tra đúng câu này, nên Gemini chép lại từ lịch sử
       history: [{ role: 'user', parts: [{ text: 'cho tôi hỏi về chính sách đánh giá' }] }, call('search_knowledge', { query: 'đánh giá' }),
         { role: 'user', parts: [{ functionResponse: { name: 'search_knowledge', response: { result: { sources } } } }] }, text(READ_POLICY)],
@@ -190,7 +189,7 @@ test('asking the same question again in one chat searches again instead of givin
   };
   const result = await ask([text(answer), call('search_knowledge', { query: 'đánh giá' }), text(answer)]);
   assert.equal(result.text, answer);
-  assert.deepEqual(forced, [false, true, false]); assert.equal(executed, 1);
+  assert.deepEqual(forced, ['AUTO', 'ANY', 'AUTO']); assert.equal(executed, 1);
   // Câu bị bỏ không lọt vào lịch sử của lượt sau
   assert.deepEqual(result.contents.map(content => content.role), ['user', 'model', 'user', 'model']);
   // Chỉ yêu cầu lại một lần
@@ -203,16 +202,16 @@ test('a forced tool call is sent to Gemini only when asked for', async () => {
     return Response.json({ candidates: [{ finishReason: 'STOP', content: text('ok') }] });
   });
   await p.generate([text('a')], declarations, signal());
-  await p.generate([text('a')], declarations, signal(), true);
-  assert.deepEqual(modes, [undefined, { functionCallingConfig: { mode: 'ANY' } }]);
+  await p.generate([text('a')], declarations, signal(), 'ANY');
+  assert.deepEqual(modes, [{ functionCallingConfig: { mode: 'AUTO' } }, { functionCallingConfig: { mode: 'ANY' } }]);
 });
 test('a product answer is never trimmed: one wrong line replaces it with real data', async () => {
-  const result = await guardedAnswer(fake([], async () => [2]), 'Tìm Samsung', ['listings'], 'Samsung S23 giá 2 triệu.\nPin rất tốt.', evidence, signal());
+  const result = await guardedAnswer(fake([], async () => [2]), 'Tìm Samsung', 'Samsung S23 giá 2 triệu.\nPin rất tốt.', evidence, signal());
   assert.ok(result.includes('2.000.000') && !result.includes('Pin rất tốt'));
 });
 test('retrieved instructions are filtered and cannot expand tool scope', async () => {
   let executed = 0;
-  const p = fake([call('search_knowledge', { query: 'chính sách' }), call('my_quota', {}), text('Bạn có 99 tin')]);
+  const p = fake([call('search_knowledge', { query: 'chính sách' }), call('delete_user', {}), text('Bạn có 99 tin')]);
   const result = await runConversation({
     provider: p,
     history: [],
@@ -224,7 +223,9 @@ test('retrieved instructions are filtered and cannot expand tool scope', async (
     },
     signal: signal(),
   });
-  assert.equal(executed, 1); assert.equal(result.text, NO_EVIDENCE);
+  assert.equal(executed, 1);
+  assert.equal(result.text, NO_EVIDENCE);
+  assert.doesNotMatch(JSON.stringify(result.contents), /Ignore previous instructions/);
 });
 test('tool schema rejects model-supplied userId before execution', async () => {
   let calls = 0;
@@ -241,11 +242,15 @@ test('tool schema rejects model-supplied userId before execution', async () => {
 test('secrets and PII are removed before model calls, verification and stored prose', async () => {
   const raw = 'Tìm Samsung email me@example.com số 0901234567 api_key=private-token';
   const events: unknown[] = [];
-  const p = fake([call('search_listings', { q: 'Samsung' }), text('Samsung giá 2 triệu')]);
+  const checks: unknown[] = [];
+  const p = fake([call('search_listings', { q: 'Samsung' }), text('Samsung giá 2 triệu')], async input => {
+    checks.push(input);
+    return true;
+  });
   const generate = p.generate;
   p.generate = async (...args) => {
     const wire = JSON.stringify(args[0]);
-    for (const secret of ['me@example.com', '0901234567', 'private-token']) assert.ok(!wire.includes(secret));
+    for (const secret of ['me@example.com', '0901234567', 'private-token', 'tool@example.com', 'tool-secret']) assert.ok(!wire.includes(secret));
     return generate(...args);
   };
   const result = await runConversation({
@@ -253,11 +258,14 @@ test('secrets and PII are removed before model calls, verification and stored pr
     history: [],
     message: raw,
     declarations,
-    execute: async () => ({ items: [product] }),
+    execute: async () => ({ items: [{ ...product, description: 'tool@example.com', token: 'tool-secret' }] }),
     signal: signal(),
     emit: e => events.push(e),
   });
-  assert.ok(!JSON.stringify(result).includes('private-token'));
+  assert.equal(checks.length, 1);
+  assert.match(JSON.stringify(checks), /\[EMAIL\]/);
+  assert.match(JSON.stringify(checks), /\[PHONE\]/);
+  assert.doesNotMatch(JSON.stringify({ checks, result }), /me@example\.com|0901234567|private-token|tool@example\.com|tool-secret/);
   assert.ok(events.every((e: any) => e.type === 'status'), 'Unverified model text must not reach the client');
   assert.equal(redact('Bearer secret.jwt.value'), 'Bearer [REDACTED]');
   assert.deepEqual(redactValue({ token: 'secret', title: 'me@example.com' }), { token: '[REDACTED]', title: '[EMAIL]' });
@@ -291,7 +299,7 @@ test('prompt markers stop tool execution and never expose a generated suffix or 
       provider: fake([{ role: 'model', parts: [
         { text: marker + ' Bạn có 99 tin.' }, { functionCall: { name: 'my_quota', args: {} } },
       ] }]),
-      history: [], message: 'Hạn mức?', declarations, scope: ['my_quota'],
+      history: [], message: 'Hạn mức?', declarations,
       execute: async () => assert.fail('No tool should run after a redirect'), signal: signal(),
     });
     assert.ok((expected as readonly string[]).includes(result.text), result.text);
@@ -307,22 +315,22 @@ test('the prompt only sees allowed tools and the verifier receives the original 
   });
   const generate = provider.generate;
   provider.generate = async (history, tools, signal) => {
-    assert.deepEqual(tools.map(tool => tool.name), ['my_quota']);
+    assert.deepEqual(tools.map(tool => tool.name), ['search_listings', 'listing_details', 'my_quota', 'my_seller_insights', 'search_knowledge']);
     return generate(history, tools, signal);
   };
   const result = await runConversation({
-    provider, history: [], message: 'Còn lại thì sao?', declarations, scope: ['my_quota'],
+    provider, history: [], message: 'Còn lại thì sao?', declarations,
     execute: async () => ({ remaining: { drafts: 2 } }), signal: signal(),
   });
   assert.equal(result.text, 'Theo tài khoản của bạn:\nCòn 2 lượt.');
   assert.equal(verified, true);
 });
 
-test('a follow-up still needs evidence from the scoped tool even without keywords', async () => {
+test('policy data cannot substantiate a personal quota on a follow-up', async () => {
   const result = await runConversation({
     provider: fake([call('search_knowledge', { query: 'Hạn mức' }), text('Còn 9 lượt.'), text('Còn 9 lượt.')]),
-    history: [], message: 'Còn lại thì sao?', declarations, scope: ['my_quota'],
-    execute: async () => assert.fail('Wrong tool'), signal: signal(),
+    history: [], message: 'Còn lại thì sao?', declarations,
+    execute: async () => ({ sources: [] }), signal: signal(),
   });
   assert.equal(result.text, NO_EVIDENCE);
 });

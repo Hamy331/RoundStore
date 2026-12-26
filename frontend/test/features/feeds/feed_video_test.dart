@@ -31,16 +31,29 @@ Dio _noCdn() => Dio()
   );
 
 class _DelayedVideo extends VideoPlayerController {
-  _DelayedVideo()
+  _DelayedVideo([this.videoSize = const Size(640, 360)])
     : super.networkUrl(Uri.parse('https://example.test/video.mp4'));
+  final Size videoSize;
   final ready = Completer<void>();
   int playCalls = 0;
+  final seeks = <Duration>[];
+  @override
+  Future<void> seekTo(Duration position) async {
+    seeks.add(position);
+    value = value.copyWith(position: position);
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    value = value.copyWith(volume: volume);
+  }
+
   @override
   Future<void> initialize() async {
     await ready.future;
-    value = const VideoPlayerValue(
-      duration: Duration(seconds: 10),
-      size: Size(640, 360),
+    value = VideoPlayerValue(
+      duration: const Duration(seconds: 10),
+      size: videoSize,
       isInitialized: true,
     );
   }
@@ -116,6 +129,79 @@ void main() {
     await tester.pump();
     expect(built, 1);
     expect(find.byKey(const ValueKey('feed-video-poster')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('seek bar, times and full screen button', (tester) async {
+    final controller = _DelayedVideo()..ready.complete();
+    (Duration, bool)? opened;
+    await _pumpPlayer(
+      tester,
+      FeedVideoPlayer(
+        url: _url,
+        controllerBuilder: (_) => controller,
+        onFullscreen: (position, muted) => opened = (position, muted),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('0:00 / 0:10'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('feed-video-play')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('feed-video-seek')));
+    await tester.pumpAndSettle();
+    expect(controller.seeks.single.inMilliseconds, closeTo(5000, 100));
+    expect(find.text('0:05 / 0:10'), findsOneWidget);
+    await tester.tap(find.byTooltip('Tắt tiếng'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Xem toàn màn hình'));
+    await tester.pump();
+    expect(controller.value.isPlaying, isFalse, reason: 'dừng ở bài');
+    expect(opened, (controller.seeks.single, true));
+    // Hết video: nút giữa thành phát lại, bấm thì về đầu
+    controller.value = controller.value.copyWith(
+      position: const Duration(seconds: 10),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Phát lại video'));
+    await tester.pump();
+    expect(controller.seeks.last, Duration.zero);
+    expect(controller.value.isPlaying, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('full screen resumes where the post stopped, at full height', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Future<double> height({required bool fullscreen}) async {
+      final controller = _DelayedVideo(const Size(360, 640))..ready.complete();
+      await _pumpPlayer(
+        tester,
+        FeedVideoPlayer(
+          key: ValueKey(fullscreen),
+          url: _url,
+          controllerBuilder: (_) => controller,
+          fullscreen: fullscreen,
+          autoplay: fullscreen,
+          startAt: fullscreen ? const Duration(seconds: 4) : Duration.zero,
+          startMuted: fullscreen,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final size = tester.getSize(find.byType(VideoPlayer));
+      expect(size.width / size.height, closeTo(9 / 16, 0.01));
+      if (fullscreen) {
+        expect(controller.seeks, [const Duration(seconds: 4)]);
+        expect(controller.value.volume, 0);
+        expect(controller.playCalls, 1);
+      }
+      return size.height;
+    }
+
+    expect(await height(fullscreen: false), 520);
+    expect(await height(fullscreen: true), closeTo(711, 1));
     await tester.pumpWidget(const SizedBox());
   });
 

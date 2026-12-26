@@ -41,6 +41,24 @@ class AppLocalImage extends StatelessWidget {
   static bool _isOwnServer(String url) =>
       Uri.tryParse(url)?.origin == Uri.parse(AppEnvironment.apiBaseUrl).origin;
 
+  /// Ảnh asset / mạng mà widget này hiện (cùng khoá cache), để đọc kích thước
+  /// ảnh mà không tải hai lần
+  static ImageProvider provider(String source, {int? cacheWidth}) {
+    final path = resolveMediaUrl(source) ?? source;
+    if (path.startsWith('assets/')) {
+      return ResizeImage.resizeIfNeeded(cacheWidth, null, AssetImage(path));
+    }
+    if (!kIsWeb || _isOwnServer(path)) {
+      return ResizeImage(
+        // Thumbnail nhỏ từ server cho ô danh sách, ảnh gốc khi xem lớn
+        AppNetworkImage(thumbnailUrl(path, cacheWidth)),
+        width: cacheWidth ?? maxNetworkDecodeWidth,
+        policy: ResizeImagePolicy.fit,
+      );
+    }
+    return ResizeImage.resizeIfNeeded(cacheWidth, null, NetworkImage(path));
+  }
+
   static Widget _fadeIn(
     BuildContext _,
     Widget child,
@@ -79,12 +97,7 @@ class AppLocalImage extends StatelessWidget {
     // tự tải và cache như cũ
     if (isHttp && (!kIsWeb || _isOwnServer(path))) {
       return Image(
-        image: ResizeImage(
-          // Thumbnail nhỏ từ server cho ô danh sách, ảnh gốc khi xem lớn
-          AppNetworkImage(thumbnailUrl(path, cacheWidth)),
-          width: cacheWidth ?? maxNetworkDecodeWidth,
-          policy: ResizeImagePolicy.fit,
-        ),
+        image: provider(path, cacheWidth: cacheWidth),
         fit: fit,
         width: width,
         height: height,

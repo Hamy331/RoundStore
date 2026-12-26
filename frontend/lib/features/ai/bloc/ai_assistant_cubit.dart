@@ -85,8 +85,9 @@ class AiAssistantCubit extends Cubit<AiAssistantState>
     final message = value.trim();
     if (!state.canSend || message.isEmpty || message.length > 2000) return;
 
-    // 2. Tạo mã cho lượt mới và hiện ngay câu hỏi trên màn hình.
+    // Tạo lượt hội thoại mới với ID duy nhất và nội dung người dùng nhập.
     final turn = AssistantTurn(id: _uuid(), input: message);
+    // Bước 2: Hiện tin nhắn lên UI và bật loading
     _update(turns: [...state.turns, turn], busy: true);
 
     // 3. Chờ Repository gửi câu hỏi và đọc phản hồi từ máy chủ.

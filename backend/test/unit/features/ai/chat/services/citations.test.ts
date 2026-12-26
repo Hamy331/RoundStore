@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { citeSources, READ_POLICY } from '../../../../../../src/features/ai/chat/services/citations.js';
+import { citeSources, READ_POLICY } from '../../../../../../src/features/ai/chat/services/response/citations.js';
 import type { Source } from '../../../../../../src/features/ai/shared/ai.type.js';
 
 const refund: Source = { id: 'a', documentId: 'points', title: 'Xu', section: 'Khi nào được hoàn xu', text: [

@@ -2,8 +2,8 @@ import 'dotenv/config';
 import { prisma } from '../src/lib/prisma.js';
 import { configuredProvider } from '../src/features/ai/shared/gemini.provider.js';
 import { searchListings } from '../src/features/ai/rag/services/listings/listing-search.service.js';
-import { runConversation } from '../src/features/ai/chat/services/chat-conversation.js';
-import { declarations, validateTool } from '../src/features/ai/chat/services/chat-tools.js';
+import { runConversation } from '../src/features/ai/chat/services/conversation/chat-conversation.js';
+import { declarations, validateTool } from '../src/features/ai/chat/services/tools/chat-tools.js';
 import { searchArgs } from '../src/features/ai/chat/chat.validator.js';
 import { AppError } from '../src/common/errors/app-error.js';
 

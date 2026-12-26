@@ -6976,6 +6976,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get feedVideoUnmute => 'Unmute';
 
   @override
+  String get feedVideoFullscreen => 'View full screen';
+
+  @override
+  String get feedVideoReplay => 'Replay video';
+
+  @override
+  String get feedVideoSeek => 'Seek';
+
+  @override
   String feedMediaLimit(int count) {
     return 'Up to $count photos or videos per post.';
   }

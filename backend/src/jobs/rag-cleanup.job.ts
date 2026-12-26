@@ -1,4 +1,5 @@
 import { cleanupVectors } from '../features/ai/rag/services/cleanup.service.js';
+import { RAG_CONFIG } from '../features/ai/rag/rag.config.js';
 import { AppError } from '../common/errors/app-error.js';
 
 /** Retry the durable deletion outbox. Safe across instances because point deletion is idempotent. */
@@ -13,7 +14,7 @@ export function startRagCleanupJob() {
       console.warn('[ai:rag:cleanup]', error instanceof AppError ? error.code : 'CLEANUP_FAILED');
     } finally { running = false; }
   };
-  const timer = setInterval(() => { void tick(); }, 5 * 60_000);
+  const timer = setInterval(() => { void tick(); }, RAG_CONFIG.cleanup.intervalMs);
   timer.unref();
   return () => clearInterval(timer);
 }

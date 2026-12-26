@@ -1,0 +1,127 @@
+import { AppError } from '../../../../../common/errors/app-error.js';
+import { parse } from '../../../../../common/validation/schemas.js';
+import { searchArgs, searchToolArgs } from '../../chat.validator.js';
+import type { activeCategories } from '../../../rag/repositories/category.repository.js';
+import type { Evidence } from '../guards/reply-guard.js';
+import type { ListingCard } from '../../../shared/ai.type.js';
+import type { ConversationState } from '../conversation/chat-memory.js';
+import { provinceNameOf } from '../../../rag/services/listings/listing-area.service.js';
+import { CONDITION_NAMES, conditionFilterOf, conditionNameOf } from '../../../rag/services/listings/listing-condition.service.js';
+
+type Slots = ConversationState['slots'];
+type Details = ListingCard & { description?: string; condition?: string | null; specs?: string[] };
+
+export type Catalog = Pick<Awaited<ReturnType<typeof activeCategories>>[number], 'id' | 'name' | 'subcategories'>[];
+
+/** Chỉ chạy sau khi Gemini đã chọn search_listings. Không tự chọn tool theo câu hỏi. */
+export function prepareSearch(state: ConversationState, args: unknown, catalog: Catalog | undefined, evidence: Evidence[]) {
+  const { refine, clear, askBudget, cheaperThanId, q, context, ...filters } = parse(searchToolArgs, args);
+  const old = state.slots;
+  const reuse = (refine || cheaperThanId) && !(filters.categoryId && old.categoryId && filters.categoryId !== old.categoryId);
+  const slots: Slots = reuse ? { ...old } : {};
+  for (const key of clear ?? []) delete slots[key === 'context' ? 'preferences' : key];
+  if (q && q !== slots.query) {
+    delete slots.subcategoryId;
+    delete slots.attributes;
+  }
+  Object.assign(slots, filters);
+  if (q.trim()) slots.query = q.trim();
+  if (context !== undefined) slots.preferences = context;
+
+  // Chỉ dùng mã danh mục có thật. Danh mục con sai thì tìm theo danh mục cha.
+  if (catalog) {
+    const category = catalog.find(item => item.id === slots.categoryId);
+    if (slots.categoryId && !category) throw new AppError(400, 'UNKNOWN_CATEGORY', 'Danh mục không hợp lệ.');
+    if (!category?.subcategories?.some(item => item.id === slots.subcategoryId)) delete slots.subcategoryId;
+  }
+
+  // Giá mốc phải đến từ lần đọc chi tiết trong chính lượt này.
+  if (cheaperThanId) {
+    const details = evidence.filter(e => e.tool === 'listing_details').flatMap(e => (e.data as { items: ListingCard[] }).items);
+    const price = Number(details.reverse().find(item => item.id === cheaperThanId)?.price);
+    if (!Number.isFinite(price) || price <= 0) throw new AppError(400, 'INVALID_PRICE_REFERENCE', 'Cần đọc lại tin có giá hợp lệ.');
+    slots.maxPrice = String(Math.min(Math.ceil(price) - 1, Number(old.maxPrice ?? Infinity), Number(slots.maxPrice ?? Infinity)));
+  }
+
+  const { query, preferences, attributes, condition, ...rest } = slots;
+  const terms = [query, ...Object.values(attributes ?? {})].filter(Boolean);
+  const code = conditionFilterOf(condition);
+  const hint = [preferences, condition, slots.area].filter(Boolean).join(', ').slice(0, 200);
+  const search = parse(searchArgs, {
+    q: terms.join(' ').slice(0, 100),
+    ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value != null)),
+    ...(code && { condition: code }), ...(hint && { context: hint }),
+  });
+  return { slots, search, askBudget: askBudget && !slots.minPrice && !slots.maxPrice };
+}
+
+/**
+ * Lời dẫn cho kết quả tìm: nói rõ có bao nhiêu tin đúng sản phẩm hỏi, tin cùng loại để tham khảo, hoặc chưa có tin nào.
+ * Thông tin từng tin nằm trên thẻ (ảnh, giá, tình trạng, thông số) nên lời dẫn không liệt kê lại, không ghi mã tin.
+ */
+export function searchReply(slots: Slots, cards: ListingCard[]): { text: string; suggestions?: string[] } {
+  // Đếm riêng tin khớp tên và tin cùng loại để người dùng biết kết quả nào chỉ để tham khảo.
+  const exact = cards.filter((card) => card.match !== 'related').length;
+  const related = cards.length - exact;
+  const province = provinceNameOf(slots.area);
+  const condition = conditionNameOf(slots.condition);
+  const what = `${subject(slots)}${condition ? ` ${condition}` : ''}${budget(slots)}${province ? ` ở ${province}` : ''}`;
+
+  // Nếu không có tin, dựa vào tình trạng và ngân sách đang lọc để gợi ý cách tìm lại.
+  if (!cards.length) {
+    const priced = !!(slots.minPrice || slots.maxPrice);
+    const hint = condition ? `bỏ lọc tình trạng${priced ? ' hoặc nới ngân sách' : ''}`
+      : priced ? 'nới ngân sách hoặc đổi sản phẩm khác' : 'đổi tên sản phẩm hoặc quay lại sau';
+    return {
+      text: `Mình chưa tìm thấy tin ${what} phù hợp trong lần tìm này. Bạn thử ${hint} nhé.`,
+      suggestions: [...(condition ? ['Tình trạng nào cũng được'] : []), ...(priced ? ['Không giới hạn ngân sách'] : []), 'Bắt đầu lại'],
+    };
+  }
+
+  // Nếu có tin, thêm lời dẫn và gợi ý thao tác theo số thẻ đang hiển thị.
+  const lines = [exact
+    ? `Mình tìm được ${exact} tin ${what} đang bán${related ? `, kèm ${related} tin cùng loại để bạn tham khảo` : ''}:`
+    : `Mình chưa tìm thấy tin ${what} đúng như bạn tìm. Đây là ${related} tin cùng loại gần nhất:`];
+  if (slots.preferences) lines.push(`Mình đã ưu tiên tin hợp với nhu cầu “${slots.preferences}”. Bạn mở tin để xem kỹ thông số nhé.`);
+  return { text: lines.join('\n'), suggestions: cards.length >= 2 ? ['So sánh cái 1 và cái 2', 'Xem chi tiết cái 1'] : ['Xem chi tiết cái 1'] };
+}
+
+/** Chi tiết / so sánh các tin đã chọn: mỗi tin một khối gồm giá, tình trạng, thông số đã đổi nhãn và đoạn đầu mô tả */
+export function detailsReply(items: Details[], requested: number) {
+  if (!items.length) return 'Tin bạn chọn không còn hiển thị. Bạn chọn tin khác hoặc tìm lại nhé.';
+
+  // Mỗi tin có một khối thông tin. Rút gọn mô tả dài để dễ đọc khi so sánh.
+  const blocks = items.map((item, index) => {
+    const head = [price(item), item.condition ? CONDITION_NAMES[item.condition] : '', item.areaLabel].filter(Boolean).join(' · ');
+    const description = (item.description ?? '').replace(/\s+/g, ' ').trim();
+    return [`${items.length > 1 ? `${index + 1}. ` : ''}${item.title}`, head, ...(item.specs?.length ? [item.specs.join(' · ')] : []),
+      ...(description ? [description.length > 220 ? `${description.slice(0, 220)}…` : description] : [])].join('\n');
+  });
+
+  // Báo cho người dùng nếu một số tin họ chọn không còn hiển thị.
+  const intro = items.length > 1 ? `So sánh nhanh ${items.length} tin bạn chọn:` : 'Thông tin chính của tin bạn chọn:';
+  return [intro, ...blocks, ...(items.length < requested ? ['Một số tin đã không còn hiển thị.'] : [])].join('\n\n');
+}
+
+// Các hàm bên dưới định dạng thông tin dùng trong lời dẫn và phần chi tiết.
+/** 10000000 → "10 triệu", 2500000 → "2,5 triệu", 500000 → "500 nghìn" */
+export function money(value: string | number) {
+  const amount = Number(value);
+  const short = (n: number) => n.toLocaleString('vi-VN', { maximumFractionDigits: 1 });
+  return amount >= 1e6 ? `${short(amount / 1e6)} triệu` : amount >= 1e3 ? `${short(amount / 1e3)} nghìn` : `${amount} đồng`;
+}
+
+const price = (card: ListingCard) => (card.isFree ? 'Miễn phí' : `${Number(card.price).toLocaleString('vi-VN')} đ`);
+
+function budget(slots: Slots) {
+  if (slots.minPrice && slots.maxPrice) return ` từ ${money(slots.minPrice)} đến ${money(slots.maxPrice)}`;
+  if (slots.maxPrice) return ` dưới ${money(slots.maxPrice)}`;
+  return slots.minPrice ? ` từ ${money(slots.minPrice)}` : '';
+}
+
+function subject(slots: Slots) {
+  const query = slots.query?.trim() || 'sản phẩm';
+  // Tránh lặp tên hãng khi câu tìm đã chứa thương hiệu.
+  const brand = slots.brand && !query.toLowerCase().includes(slots.brand.toLowerCase()) ? ` ${slots.brand}` : '';
+  return query + brand;
+}

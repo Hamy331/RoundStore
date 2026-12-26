@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applyExtraction, emptyState, readState } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
-import { decide, extractDecision, localDecision, SCOPES } from '../../../../../../src/features/ai/chat/services/chat-intent.js';
-import type { AiProvider } from '../../../../../../src/features/ai/shared/ai.type.js';
-import { GeminiProvider } from '../../../../../../src/features/ai/shared/gemini.provider.js';
+import { emptyState, readState } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
+import { localDecision, SCOPES } from '../../../../../../src/features/ai/chat/services/guards/input-guard.js';
+import type { AiProvider, Content } from '../../../../../../src/features/ai/shared/ai.type.js';
+import { runConversation } from '../../../../../../src/features/ai/chat/services/conversation/chat-conversation.js';
+import { declarations } from '../../../../../../src/features/ai/chat/services/tools/chat-tools.js';
 
 test('Vietnamese conversation requests get a local answer and preserve the shopping context', () => {
-  const state = decide(emptyState(), { intent: 'shopping', slots: { query: 'laptop' }, newSearch: true, searchNow: false }).state;
+  const state = { ...emptyState(), slots: { query: 'laptop' } };
   for (const message of ['Nói tiếng việt đc ko', 'Bạn nói được tiếng Việt không?', 'Can you speak Vietnamese?']) {
     const result = localDecision(state, message);
     assert.match(result?.reply?.text ?? '', /tiếng Việt/);
@@ -15,169 +16,133 @@ test('Vietnamese conversation requests get a local answer and preserve the shopp
   assert.equal(localDecision(state, 'Tìm sách học nói tiếng Việt'), undefined);
 });
 
-const shopping = (slots: any, newSearch = false, searchNow = true) => ({ intent: 'shopping' as const, slots, newSearch, searchNow });
 
-test('classifying by purpose lets shoppers look for products that contain off-topic words', async () => {
-  const message = 'Tìm máy đo thời tiết dưới 2 triệu';
-  const previous = emptyState();
-  assert.equal(localDecision(previous, message), undefined);
-  const provider: AiProvider = {
-    embeddingModel: 'test', embed: async () => assert.fail(), generate: async () => assert.fail(),
-    extractNeeds: async () => shopping({ query: 'máy đo thời tiết', maxPrice: '2000000' }, true),
+const answer = (text: string): Content => ({ role: 'model', parts: [{ text }] });
+const fn = (name: string, args: unknown) => ({ functionCall: { name, args } });
+const call = (name: string, args: unknown): Content => ({ role: 'model', parts: [fn(name, args)] });
+function provider(...steps: Content[]): AiProvider {
+  return {
+    embeddingModel: 'fake', embed: async () => assert.fail(), verifyGrounding: async () => true,
+    generate: async (_, tools) => {
+      assert.equal(tools.length, 5);
+      const step = steps.shift();
+      assert.ok(step, 'Unexpected extra model call');
+      return step;
+    },
   };
-  const decision = await extractDecision(previous, message, provider, [], AbortSignal.timeout(5000));
-  assert.equal(decision.search?.q, 'máy đo thời tiết');
-  assert.equal(decision.search?.maxPrice, '2000000');
-});
+}
+const options = { declarations, signal: new AbortController().signal, execute: async () => assert.fail('unexpected tool execution') };
 
-test('budget filling, corrections, unlimited and search-now never re-ask known slots', () => {
-  const first = decide(emptyState(), shopping({ query: 'điện thoại', categoryId: 'phones', brand: 'Samsung' }, true, false));
-  assert.equal(first.state.pending, 'budget');
-  const second = localDecision(first.state, '5 triệu')!;
-  assert.equal(second.search?.maxPrice, '5000000');
-  assert.equal(second.search?.brand, 'Samsung');
-  assert.equal(second.state.pending, null);
-  assert.equal(localDecision(second.state, 'tăng lên 7 triệu')?.search?.maxPrice, '7000000');
-  assert.equal(localDecision(second.state, 'hãng nào cũng được')?.search?.brand, undefined);
-  assert.equal(localDecision(second.state, 'không giới hạn ngân sách')?.state.slots.maxPrice, null);
-  assert.ok(localDecision(first.state, 'tìm luôn')?.search);
-  assert.match(localDecision(first.state, '5')!.reply!.text, /đồng, nghìn hay triệu/);
-});
-
-test('all categories share the reducer; attributes merge and product switches clear old constraints', () => {
-  const phone = applyExtraction(emptyState(), shopping({ query: 'điện thoại', categoryId: 'phones', brand: 'Samsung', maxPrice: '5000000' }));
-  const chair = decide(phone, shopping({ query: 'ghế', categoryId: 'furniture', attributes: { material: 'gỗ' } }, true, false));
-  assert.equal(chair.state.slots.brand, undefined);
-  assert.equal(chair.state.slots.maxPrice, undefined);
-  const next = decide(chair.state, shopping({ attributes: { width: '80 cm' }, maxPrice: '1000000' }));
-  assert.deepEqual(next.state.slots.attributes, { material: 'gỗ', width: '80 cm' });
-  assert.match(next.search!.q, /gỗ.*80 cm/);
-  assert.deepEqual(phone.slots.brand, 'Samsung');
-});
-
-test('ordinal references retain display order; invalid selections ask instead of guessing', () => {
-  const state = { ...emptyState(), results: ['b', 'a', 'c'] };
-  assert.deepEqual(localDecision(state, 'cái thứ hai')?.details, ['a']);
-  assert.deepEqual(localDecision(state, 'so sánh cái đầu và cái thứ ba')?.details, ['b', 'c']);
-  assert.ok(localDecision(state, 'cái thứ 8')?.reply);
-  assert.ok(localDecision(state, 'rẻ hơn chút')?.reply);
-  assert.equal(localDecision({ ...state, selected: ['a'] }, 'rẻ hơn chút')?.cheaper, 'a');
-});
-
-test('a number that counts something is not a card in the list', () => {
-  const state = { ...emptyState(), intent: 'shopping' as const, slots: { query: 'iPhone' }, results: ['a', 'b', 'c'] };
-  for (const q of ['Đăng một sản phẩm 2 lần được không?', 'Mỗi sản phẩm một tin thôi à?', 'tìm cái ba lô', 'mua sản phẩm 5 triệu']) assert.equal(localDecision(state, q)?.details ?? localDecision(state, q)?.reply, undefined, q);
-  assert.deepEqual(localDecision(state, 'So sánh cái 1 và cái 2')?.details, ['a', 'b']);
-  assert.deepEqual(localDecision(state, 'sản phẩm 2 giá bao nhiêu')?.details, ['b']);
-  assert.deepEqual(localDecision(state, 'xem món đầu tiên')?.details, ['a']);
-});
-
-test('questions about the rules search the policies even when they mention my shop, plan or limits', () => {
-  const intent = (q: string) => localDecision(emptyState(), q)?.state.intent;
-  for (const q of ['Shop của tôi bị khóa thì khiếu nại sao?', 'Muốn hạ gói hiện tại xuống Basic thì làm sao?', 'Gói hiện tại có nâng lên Pro được không', 'Hạn mức đăng điện thoại miễn phí là bao nhiêu?', 'Hạn mức gói Pro thế nào', 'hạn mức cấp lại khi nào']) assert.equal(intent(q), 'knowledge', q);
-  for (const q of ['Hạn mức của tôi còn bao nhiêu?', 'Hạn mức miễn phí của tôi còn mấy lượt', 'Gói hiện tại của tôi là gì?', 'Hạn mức?', 'Tôi còn mấy tin nháp?']) assert.equal(intent(q), 'quota', q);
-  for (const q of ['Thống kê shop của tôi tuần này', 'Shop của tôi tuần này thế nào', 'Lượt xem shop của tôi có bị giảm không']) assert.equal(intent(q), 'insights', q);
-});
-
-test('repeated noise escalates to suggestions without losing the pending budget', () => {
-  let state = decide(emptyState(), shopping({ query: 'sách' }, true, false)).state;
-  for (let i = 1; i <= 3; i++) {
-    const d = localDecision(state, 'asdfgh')!;
-    state = d.state;
-    assert.equal(state.unclearCount, i);
-    assert.equal(state.pending, 'budget');
-    assert.equal(state.slots.query, 'sách');
-    if (i === 3) assert.equal(d.reply!.suggestions!.length, 3);
+test('no regex routes shopping, policy, quota, insights, ordinals, or short refinements', () => {
+  const state = { ...emptyState(), results: ['b','a'], selected: ['a'], slots: { query: 'ghế' } };
+  for (const q of ['Hạn mức của tôi?', 'Chính sách hoàn tiền?', 'Shop của tôi có bao nhiêu lượt mở?', 'tìm cái ba lô',
+    'cái thứ hai', 'rẻ hơn', '5 triệu', 'Chỉ Samsung', 'So sánh cái 1 và cái 2', 'tiếp tục tìm', 'Tìm máy đo thời tiết']) {
+    assert.equal(localDecision(state, q), undefined, q);
   }
-  const valid = localDecision(state, '100 nghìn')!;
-  assert.equal(valid.state.unclearCount, 0);
-  assert.equal(valid.search?.maxPrice, '100000');
-  assert.deepEqual(localDecision(valid.state, 'Bắt đầu lại')?.state, emptyState());
 });
 
-test('generic tutorials reach intent classification and off-topic replies preserve the shopping selection', async () => {
-  const previous = { ...emptyState(), slots: { query: 'chậu cây' }, selected: ['pot-2'] };
-  const question = 'Hướng dẫn chăm hoa lan';
-  assert.equal(localDecision(previous, question), undefined);
-  assert.equal(localDecision(previous, 'Hướng dẫn đăng tin')?.state.intent, 'knowledge');
-  const provider: AiProvider = {
-    embeddingModel: 'test', embed: async () => assert.fail(), generate: async () => assert.fail(),
-    extractNeeds: async () => ({ intent: 'offscope', slots: {}, newSearch: false, searchNow: false }),
+test('Gemini chooses several tools for one question, the verifier receives both results', async () => {
+  const calls: string[] = [];
+  const message = 'Hạn mức của tôi còn bao nhiêu và quy định đăng tin là gì?';
+  const model = provider({ role: 'model', parts: [fn('my_quota', {}), fn('search_knowledge', { query: 'Đăng tin' })] },
+    answer('Bạn còn 2 tin.\nĐăng tin cần hình ảnh [nguồn:p1].'));
+  let verified = false;
+  model.verifyGrounding = async input => {
+    assert.equal(input.question, message);
+    assert.equal((input.evidence as unknown[]).length, 2);
+    verified = true;
+    return true;
   };
-  const decision = await extractDecision(previous, question, provider, [], AbortSignal.timeout(5000));
-  assert.deepEqual(decision.state, previous);
-  assert.ok(SCOPES.includes(decision.reply!.text), decision.reply!.text);
-  assert.equal(localDecision(decision.state, 'rẻ hơn')?.cheaper, 'pot-2');
+  const result = await runConversation({ ...options, provider: model, message,
+    execute: async name => {
+      calls.push(name);
+      return name === 'my_quota' ? { remaining: 2 } : { sources: [{ id: 'p1', text: 'Đăng tin cần hình ảnh' }] };
+    },
+  });
+  assert.deepEqual(calls, ['my_quota', 'search_knowledge']);
+  assert.equal(result.contents[2].parts.length, 2);
+  assert.match(result.text, /2 tin/);
+  assert.ok(verified);
 });
 
-test('an unusual greeting found by Gemini is greeted back and keeps the shopping context', async () => {
-  const previous = { ...emptyState(), intent: 'shopping' as const, slots: { query: 'laptop' }, pending: 'budget' as const, unclearCount: 2 };
-  const provider: AiProvider = {
-    embeddingModel: 'test', embed: async () => assert.fail(), generate: async () => assert.fail(),
-    extractNeeds: async () => ({ intent: 'greeting', slots: {}, newSearch: false, searchNow: false }),
+test('budget question retains criteria, short refinement reuses them and a successful search stores card order', async () => {
+  const first = await runConversation({ ...options, message: 'Tìm điện thoại Samsung',
+    provider: provider(call('search_listings', { q: 'điện thoại', brand: 'Samsung', askBudget: true })) });
+  assert.equal(first.state.pending, 'budget');
+  assert.match(first.text, /ngân sách/);
+  const model = provider(call('search_listings', { q: '', refine: true, maxPrice: '5000000' }), answer('Có điện thoại Samsung.'));
+  const generate = model.generate;
+  model.generate = (contents, ...rest) => {
+    assert.match(contents[0].parts[0].text!, /Samsung/);
+    return generate(contents, ...rest);
   };
-  assert.equal(localDecision(previous, 'chàooo bạn iu'), undefined);
-  const decision = await extractDecision(previous, 'chàooo bạn iu', provider, [], AbortSignal.timeout(5000));
-  assert.match(decision.reply!.text, /^Chào bạn/);
-  assert.deepEqual(decision.state, { ...previous, unclearCount: 0 });
-  assert.equal(decision.search, undefined);
-});
-
-test('quota/policy switches preserve shopping constraints and clear pending questions', () => {
-  const state = decide(emptyState(), shopping({ query: 'laptop', maxPrice: '8000000' })).state;
-  const quota = localDecision(state, 'Còn bao nhiêu lượt đăng?')!.state;
-  assert.equal(quota.intent, 'quota');
-  assert.equal(quota.slots.maxPrice, '8000000');
-  assert.equal(localDecision(quota, 'tiếp tục tìm')?.search?.maxPrice, '8000000');
-  assert.deepEqual(readState({}), emptyState());
+  const second = await runConversation({ ...options, provider: model, message: '5 triệu', previous: first.state,
+    execute: async (name, args) => {
+      assert.equal(name, 'search_listings');
+      assert.deepEqual(args, { q: 'điện thoại', brand: 'Samsung', maxPrice: '5000000' });
+      return { items: [{ id: 'b' }, { id: 'a' }] };
+    },
+  });
+  assert.deepEqual(second.state.results, ['b','a']);
+  assert.equal(second.state.pending, null);
+  assert.equal(second.state.slots.maxPrice, '5000000');
+  assert.equal(first.state.slots.maxPrice, undefined);
+  assert.deepEqual(second.contents[0].parts, [{ text: '5 triệu' }]);
+  assert.deepEqual(readState(second.state), second.state);
   assert.deepEqual(readState({ version: 99 }), emptyState());
 });
 
-test('validated extraction uses live category attributes; rejects invented keys and malformed results', async () => {
-  const provider: AiProvider = { embeddingModel: 'test', embed: async () => [], generate: async () => { throw Error('unexpected'); }, extractNeeds: async () => shopping({ query: 'bàn', categoryId: 'furniture', attributes: { material: 'gỗ' } }) };
-  const categories = [{ id: 'furniture', name: 'Nội thất', attributes: [{ key: 'material' }] }];
-  const signal = AbortSignal.timeout(5000);
-  assert.ok((await extractDecision(emptyState(), 'bàn gỗ', provider, categories, signal)).search);
-  provider.extractNeeds = async () => shopping({ categoryId: 'fake' });
-  assert.ok((await extractDecision(emptyState(), 'bàn', provider, categories, signal)).reply);
-  provider.extractNeeds = async () => shopping({ categoryId: 'furniture', attributes: { hacked: 'yes' } });
-  assert.ok((await extractDecision(emptyState(), 'bàn', provider, categories, signal)).reply);
-  provider.extractNeeds = async () => ({ intent: 'shopping', slots: { userId: 'other' } });
-  assert.deepEqual((await extractDecision(emptyState(), 'bàn', provider, categories, signal)).state, emptyState());
+test('redirect after a tool call discards the new data and keeps the previous selection', async () => {
+  const previous = { ...emptyState(), slots: { query: 'chậu cây' }, selected: ['pot-2'] };
+  const result = await runConversation({ ...options, message: 'Hướng dẫn chăm hoa lan', previous,
+    provider: provider(call('search_listings', { q: 'hoa' }), answer('[TỪ CHỐI]')),
+    execute: async () => ({ items: [{ id: 'unrelated' }] }),
+  });
+  assert.deepEqual(result.state, previous);
+  assert.ok(SCOPES.includes(result.text));
+  assert.doesNotMatch(JSON.stringify(result), /unrelated/);
+  const greeting = await runConversation({ ...options, message: 'chàooo bạn iu', previous, provider: provider(answer('[CHÀO]')) });
+  assert.match(greeting.text, /^Chào bạn/);
+  assert.deepEqual(greeting.state, previous);
 });
 
-test('Gemini extraction is structured, redacted, tool-free and rejects executable output', async () => {
-  let body: any;
-  let answer: any = { role: 'model', parts: [{ text: JSON.stringify(shopping({ query: 'sách', maxPrice: '200000' })) }] };
-  const provider = new GeminiProvider('test-key', (async (_url: unknown, options: RequestInit) => {
-    body = JSON.parse(options.body as string);
-    return new Response(JSON.stringify({ candidates: [{ finishReason: 'STOP', content: answer }] }));
-  }) as typeof fetch);
-  const result = await provider.extractNeeds({ message: 'Tìm sách, token: my-secret-token-123' }, AbortSignal.timeout(5000));
-  assert.equal(extractionSchemaForTest(result), true);
-  assert.equal(body.tools, undefined);
-  assert.equal(body.generationConfig.responseMimeType, 'application/json');
-  assert.ok(body.generationConfig.responseJsonSchema);
-  assert.doesNotMatch(JSON.stringify(body), /my-secret-token-123/);
-  answer = { role: 'model', parts: [{ functionCall: { name: 'my_quota', args: {} } }] };
-  assert.equal(await provider.extractNeeds({}, AbortSignal.timeout(5000)), null);
-});
-
-function extractionSchemaForTest(value: unknown) { return !!value && (value as any).intent === 'shopping'; }
-
-test('shopping filters and selected ID survive intervening turns beyond a six-message window', () => {
-  const start = decide(emptyState(), shopping({ query: 'điện thoại', brand: 'Samsung' }, true, false));
-  const budget = localDecision(start.state, '5 triệu')!;
-  const selected = localDecision({ ...budget.state, results: ['phone-b', 'phone-a'] }, 'cái thứ hai')!;
-  assert.deepEqual(selected.details, ['phone-a']);
-  let state = selected.state;
-  for (const question of ['Hỏi về RoundStore', 'Bạn nói được tiếng Việt không?', 'Hỏi về RoundStore', 'Bạn nói được tiếng Việt không?']) {
-    const result = localDecision(readState(JSON.parse(JSON.stringify(state))), question)!;
-    state = result.state;
+test('noise escalates without losing filters or reading the catalog and history', async () => {
+  let previous = emptyState();
+  previous.pending = 'budget';
+  previous.slots.query = 'sách';
+  for (let i = 1; i <= 3; i++) {
+    const result = await runConversation({ ...options, previous, message: 'asdfgh', provider: provider(),
+      loadContext: async () => assert.fail('input guard must run first') });
+    assert.equal(result.state.unclearCount, i);
+    assert.equal(result.state.pending, 'budget');
+    assert.equal(result.state.slots.query, 'sách');
+    if (i === 3) assert.equal(result.suggestions?.length, 3);
+    previous = result.state;
   }
-  assert.equal(state.slots.maxPrice, '5000000');
-  assert.equal(state.slots.brand, 'Samsung');
-  assert.equal(localDecision(state, 'Tiếp tục tìm')?.search?.brand, 'Samsung');
-  assert.equal(localDecision(state, 'rẻ hơn chút')?.cheaper, 'phone-a');
-  assert.equal(localDecision(emptyState(), 'rẻ hơn chút')?.cheaper, undefined);
+  assert.deepEqual(localDecision(previous, 'Bắt đầu lại')?.state, emptyState());
+});
+
+test('only displayed IDs may be selected and an invented price reference cannot trigger a search', async () => {
+  const previous = { ...emptyState(), results: ['b', 'a'] };
+  const executed: unknown[] = [];
+  const result = await runConversation({ ...options, previous, message: 'Cái thứ hai',
+    provider: provider(call('listing_details', { ids: ['fake'] }), call('listing_details', { ids: ['a'] }), answer('Ghế')),
+    execute: async (_, args) => { executed.push(args); return { items: [{ id: 'a', title: 'Ghế', price: '1' }] }; },
+  });
+  assert.deepEqual(executed, [{ ids: ['a'] }]);
+  assert.deepEqual(result.state.selected, ['a']);
+  assert.deepEqual(result.contents[2].parts[0].functionResponse?.response, { error: { code: 'UNKNOWN_LISTING', message: 'Chỉ chọn tin đã hiển thị.' } });
+  const cheaper = await runConversation({ ...options, previous: result.state, message: 'Rẻ hơn',
+    provider: provider(call('search_listings', { q: 'Ghế', cheaperThanId: 'a' }), answer('Đã tìm thấy ghế.')) });
+  assert.deepEqual(cheaper.contents[2].parts[0].functionResponse?.response, { error: { code: 'INVALID_PRICE_REFERENCE', message: 'Cần đọc lại tin có giá hợp lệ.' } });
+  assert.deepEqual(cheaper.state, result.state);
+});
+
+test('after six calls Gemini gets a final synthesis round with tools disabled', async () => {
+  const modes: unknown[] = [];
+  const model = provider({ role: 'model', parts: Array.from({ length: 6 }, () => fn('my_quota', {})) }, answer('Còn 2 tin.'));
+  const generate = model.generate;
+  model.generate = (...args) => { modes.push(args[3]); return generate(...args); };
+  await runConversation({ ...options, message: 'Tôi còn mấy lượt?', provider: model, execute: async () => ({ remaining: 2 }) });
+  assert.deepEqual(modes, ['AUTO', 'NONE']);
 });
