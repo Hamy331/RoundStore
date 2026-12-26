@@ -99,28 +99,31 @@ class SellerBadge extends StatelessWidget {
 
 /// Nhãn "Đối tác": người bán Professional có hồ sơ giấy phép kinh doanh đã duyệt.
 ///
-/// Cao cố định 18, icon và chữ căn giữa theo chiều dọc (chữ bỏ khoảng dòng
+/// Nền cam nhạt, chữ cam đậm để không lấn tiêu đề tin và giá.
+/// Cao cố định 16, icon và chữ căn giữa theo chiều dọc (chữ bỏ khoảng dòng
 /// thừa trên / dưới) để nhãn đều khi đứng riêng lẫn khi nằm trong dòng tiêu đề.
 class ListingPartnerBadge extends StatelessWidget {
   const ListingPartnerBadge({super.key});
 
-  static const height = 18.0;
+  static const height = 16.0;
   static const color = Color(0xFFE8590C);
+  static const _background = Color(0xFFFFEFE5);
+  static const _foreground = Color(0xFFC2410C);
 
   @override
   Widget build(BuildContext context) => Container(
     height: height,
-    padding: const EdgeInsets.symmetric(horizontal: 6),
+    padding: const EdgeInsets.symmetric(horizontal: 4),
     decoration: BoxDecoration(
-      color: color,
-      borderRadius: BorderRadius.circular(5),
+      color: _background,
+      borderRadius: BorderRadius.circular(4),
     ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        const Icon(AppIcons.shield, color: Colors.white, size: 12),
-        const SizedBox(width: 3),
+        const Icon(AppIcons.shield, color: _foreground, size: 10),
+        const SizedBox(width: 2),
         Flexible(
           child: Text(
             AppLocalizations.of(context)!.sellerPartnerBadge,
@@ -131,11 +134,10 @@ class ListingPartnerBadge extends StatelessWidget {
               applyHeightToLastDescent: false,
             ),
             style: const TextStyle(
-              color: Colors.white,
-              fontSize: 11,
+              color: _foreground,
+              fontSize: 10,
               height: 1,
               fontWeight: FontWeight.w600,
-              letterSpacing: 0.1,
             ),
           ),
         ),
