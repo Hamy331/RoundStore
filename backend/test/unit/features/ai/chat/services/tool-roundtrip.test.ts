@@ -15,6 +15,10 @@ test('Gemini tool round trip keeps thought signatures and only sends status even
     const body = JSON.parse(String(options?.body));
     // Lời gọi kiểm chứng (verifyGrounding) không kèm tools
     if (!body.tools) return answer([{ text: '{"supported":true}' }]);
+    assert.equal(body.toolConfig.functionCallingConfig.mode, 'AUTO');
+    assert.deepEqual(body.tools[0].functionDeclarations.map((tool: { name: string }) => tool.name), declarations.map(d => d.name));
+    assert.equal(body.generationConfig.responseMimeType, undefined);
+    assert.match(body.systemInstruction.parts[0].text, /my_quota/);
     if (++round === 1) return answer([{ text: 'internal', thought: true }, { thoughtSignature: 'signed', functionCall: { id: 'call1', name: 'my_quota', args: {} } }]);
     assert.equal(body.contents[1].parts[1].thoughtSignature, 'signed');
     assert.equal(body.contents[2].parts[0].functionResponse.id, 'call1');
@@ -30,6 +34,7 @@ test('Gemini tool round trip keeps thought signatures and only sends status even
     signal: signal(),
     emit: (event) => events.push(event),
   });
+  assert.equal(round, 2);
   assert.equal(result.text, 'Theo tài khoản của bạn:\nBạn còn 2 lượt.');
   assert.ok(events.every((event) => event.type === 'status'), 'Only progress events reach the client before the answer');
   assert.ok(events.some((event) => event.type === 'status' && event.stage === 'reading_quota'));

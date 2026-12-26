@@ -1,17 +1,16 @@
 import { AppError } from '../../../../common/errors/app-error.js';
 import type { AssistantEvent, AssistantReply } from '../chat.type.js';
-import type { AiProvider, Content } from '../../shared/ai.type.js';
+import type { AiProvider } from '../../shared/ai.type.js';
 import * as repository from '../repositories/chat.repository.js';
 import { configuredProvider } from '../../shared/gemini.provider.js';
 import { runConversation } from './chat-conversation.js';
 import { declarations, ToolSession } from './chat-tools.js';
 import { citeSources } from './citations.js';
 import { redact, redactValue } from '../../../../common/security/redaction.js';
-import { localDecision, extractDecision, fallbackDecision, redirectDecision, type Decision } from './chat-intent.js';
-import { isProviderRateLimit, KEYWORD_SEARCH_NOTICE } from './rate-limit-fallback.js';
-import { prepareHistory, readState, type ConversationState } from './chat-memory.js';
+import { KEYWORD_SEARCH_NOTICE } from './rate-limit-fallback.js';
+import { prepareHistory, readState } from './chat-memory.js';
 import { activeCategories } from '../../rag/repositories/category.repository.js';
-import { executeShopping } from './shopping.service.js';
+import { searchReply } from './shopping.service.js';
 
 /** Controller truyền vào một câu hỏi cùng thông tin xác thực và kết nối SSE. */
 export type SendMessageInput = {
@@ -31,20 +30,37 @@ export async function send(input: SendMessageInput): Promise<AssistantReply> {
   if (prepared.cached) return prepared.cached;
 
   try {
-    // 2. Khôi phục món đang tìm, ngân sách và các kết quả đã hiện ở lượt trước.
+    // 2. Mỗi lượt có một phiên tool gắn với userId đã xác thực. Gemini không cung cấp userId.
+    const { userId, provider, message, conversationId, requestId, lease, emit } = prepared;
     const signal = createTurnSignal(input.signal);
-    const turn = { ...prepared, signal };
-    const previous = readState(prepared.state);
+    const session = new ToolSession(userId, provider, signal);
 
-    // 3. Xác định người dùng muốn làm gì, ví dụ “xem cái đầu tiên”.
-    const intent = await resolveIntent(previous, turn);
+    // 3. Theo tiếp runConversation() → runTools() → ToolSession.execute().
+    const result = await runConversation({
+      provider, message, declarations, signal, emit,
+      previous: readState(prepared.state),
+      loadContext: async () => {
+        const [rows, categories] = await Promise.all([repository.recentTurns(conversationId), activeCategories()]);
+        const catalog = categories.map(({ id, name, subcategories }) => ({ id, name, subcategories }));
+        return { history: prepareHistory(rows), catalog };
+      },
+      execute: (name, args, keywordOnly) => session.execute(name, args, keywordOnly),
+    });
 
-    // 4. Trả lời ngay, tra sản phẩm hoặc nhờ Gemini gọi công cụ.
-    const result = await handleDecision(intent, turn, previous);
+    // 4. Chỉ gắn thẻ và nguồn cho câu trả lời đã qua kiểm chứng.
+    const reply: AssistantReply = result.local
+      ? { text: result.text, listings: [], sources: [], ...(result.suggestions && { suggestions: result.suggestions }) }
+      : { ...session.reply, ...citeSources(result.text, session.knowledge) };
+    if (!result.local && result.state.intent === 'shopping' && session.searched) {
+      reply.suggestions = searchReply(result.state.slots, reply.listings).suggestions;
+    }
+    if (!result.local && session.keywordFallback) {
+      reply.text = (KEYWORD_SEARCH_NOTICE + '\n' + reply.text).slice(0, 8000);
+    }
 
-    // 5. Chỉ trả kết quả cho Controller sau khi lưu thành công.
+    // 5. Lưu nguyên tử câu trả lời, lịch sử gọi hàm và bộ nhớ. SSE giữ nguyên dạng cũ.
     signal.throwIfAborted();
-    return await saveConversation(turn, intent.decision, result);
+    return await repository.finish(conversationId, lease, requestId, message, redactValue(reply), result.contents, result.state);
   } catch (error) {
     // Lỗi khi xử lý hoặc ghi dữ liệu đều phải giải phóng đúng lượt này.
     return handleConversationError(prepared.conversationId, prepared.lease, error);
@@ -71,100 +87,6 @@ function createTurnSignal(clientSignal?: AbortSignal) {
   const signal = AbortSignal.any(clientSignal ? [timeout, clientSignal] : [timeout]);
   signal.throwIfAborted();
   return signal;
-}
-
-type TurnContext = {
-  userId: string;
-  conversationId: string;
-  requestId: string;
-  lease: string;
-  message: string;
-  provider: AiProvider;
-  signal: AbortSignal;
-  emit?: (event: AssistantEvent) => void;
-};
-type ResolvedIntent = { decision: Decision; keywordFallback: boolean };
-type TurnResult = { reply: AssistantReply; contents?: Content[] };
-
-async function resolveIntent(previous: ConversationState, turn: TurnContext): Promise<ResolvedIntent> {
-  const { message, provider, signal, emit } = turn;
-  // Dùng ngữ cảnh để hiểu các câu ngắn như “rẻ hơn” hoặc “cái đầu”.
-  const local = localDecision(previous, message);
-  if (local) return { decision: local, keywordFallback: false };
-
-  emit?.({ type: 'status', stage: 'thinking' });
-  try {
-    // extractDecision gọi Gemini với chat-extract.md để tách nhu cầu.
-    const categories = provider.extractNeeds ? await activeCategories() : [];
-    const decision = await extractDecision(previous, message, provider, categories, signal);
-    return { decision, keywordFallback: false };
-  } catch (error) {
-    // Khi Gemini báo quá hạn mức, thử tìm sản phẩm bằng từ khóa.
-    const fallback = isProviderRateLimit(error) ? fallbackDecision(previous, message) : undefined;
-    if (!fallback) throw error;
-    return { decision: fallback, keywordFallback: true };
-  }
-}
-
-async function handleDecision(intent: ResolvedIntent, turn: TurnContext, previous: ConversationState): Promise<TurnResult> {
-  const { decision, keywordFallback } = intent;
-
-  // Nhánh 1. Đã có câu trả lời, ví dụ lời chào hoặc câu hỏi thêm về ngân sách.
-  if (decision.reply) return { reply: decision.reply };
-
-  // Các công cụ dùng tài khoản đã xác thực của người hỏi.
-  const session = new ToolSession(turn.userId, turn.provider, turn.signal);
-
-  // Nhánh 2. Backend trực tiếp tìm tin, xem chi tiết hoặc tìm món rẻ hơn.
-  if (decision.cheaper || decision.search || decision.details) {
-    await executeShopping(decision, session, turn.emit, turn.signal);
-    if (keywordFallback || session.keywordFallback) {
-      session.reply.text = `${KEYWORD_SEARCH_NOTICE}\n${session.reply.text}`.slice(0, 8000);
-    }
-    return { reply: session.reply };
-  }
-
-  // Nhánh 3. Gemini chọn công cụ. Xếp 10 lượt gần nhất theo thứ tự cũ đến mới.
-  const history = prepareHistory(await repository.recentTurns(turn.conversationId));
-
-  // Nếu đã biết ý định, chỉ cho phép dùng công cụ tương ứng.
-  const scope = toolScope(decision.state.intent);
-  const result = await runConversation({
-    provider: turn.provider, message: turn.message, history,
-    declarations, scope, signal: turn.signal, emit: turn.emit,
-    execute: (name, args) => session.execute(name, args),
-  });
-  // Dấu hiệu từ chat-system.md dùng chung cách phản hồi với chat-extract.md.
-  // Giữ ngữ cảnh trước khi đổi chủ đề và bỏ thẻ tin, nguồn hay lời gọi hàm của lượt bị từ chối.
-  if (result.redirect) {
-    const redirected = redirectDecision(previous, result.redirect);
-    decision.state = redirected.state;
-    return { reply: redirected.reply };
-  }
-  // Lịch sử gửi Gemini (contents) giữ mã nguồn, người dùng chỉ thấy số thứ tự.
-  Object.assign(session.reply, citeSources(result.text, session.knowledge));
-  return { reply: session.reply, contents: result.contents };
-}
-
-function toolScope(intent: ConversationState['intent']) {
-  switch (intent) {
-    case 'insights': return ['my_seller_insights'];
-    case 'knowledge': return ['search_knowledge'];
-    case 'quota': return ['my_quota'];
-    default: return undefined; // runConversation tự xác định công cụ theo câu hỏi.
-  }
-}
-
-async function saveConversation(turn: TurnContext, decision: Decision, result: TurnResult) {
-  // Giữ cả trao đổi với công cụ nếu có. Các nhánh khác chỉ cần cặp hỏi và đáp.
-  const contents: Content[] = result.contents ?? [
-    { role: 'user', parts: [{ text: turn.message }] },
-    { role: 'model', parts: [{ text: result.reply.text }] },
-  ];
-  return repository.finish(
-    turn.conversationId, turn.lease, turn.requestId, turn.message,
-    redactValue(result.reply), contents, decision.state,
-  );
 }
 
 async function handleConversationError(conversationId: string, lease: string, error: unknown): Promise<never> {

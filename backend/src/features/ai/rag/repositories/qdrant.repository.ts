@@ -1,8 +1,10 @@
 import { z } from 'zod';
 import { AppError } from '../../../../common/errors/app-error.js';
-import { EMBEDDING_DIMENSIONS, type VectorFilters, type VectorHit, type VectorPoint, type VectorStore } from '../rag.type.js';
+import type { VectorFilters, VectorHit, VectorPoint, VectorStore } from '../rag.type.js';
 import { lexicalVector, LEXICAL_VECTOR } from '../services/lexical.service.js';
-import { SEARCH_LIMITS } from '../../ai.config.js';
+import { RAG_CONFIG } from '../rag.config.js';
+
+const { embedding, search } = RAG_CONFIG;
 
 const searchResult = z.object({ points: z.array(z.object({ id: z.string().uuid(), score: z.number().finite() })) });
 
@@ -54,15 +56,17 @@ export class QdrantStore implements VectorStore {
     let info = await this.request('GET', '', undefined, signal, true);
     if (!info) {
       // Concurrent initializers may both see 404. Re-read after either create wins.
-      try { await this.request('PUT', '', { vectors: { size: EMBEDDING_DIMENSIONS, distance: 'Cosine' }, sparse_vectors: { [LEXICAL_VECTOR]: { modifier: 'idf' } } }, signal); }
+      try { await this.request('PUT', '', { vectors: { size: embedding.dimensions, distance: embedding.distance }, sparse_vectors: { [LEXICAL_VECTOR]: { modifier: 'idf' } } }, signal); }
       catch (error) {
         info = await this.request('GET', '', undefined, signal, true);
         if (!info) throw error;
       }
       info ??= await this.request('GET', '', undefined, signal);
     }
-    const parsed = z.object({ result: z.object({ config: z.object({ params: z.object({ vectors: z.object({ size: z.literal(768), distance: z.literal('Cosine') }) }) }) }) }).safeParse(info);
-    if (!parsed.success) throw new AppError(503, 'QDRANT_COLLECTION_MISMATCH', 'Collection phải dùng vector 768 chiều và Cosine. Hãy chọn collection riêng cho Restore.');
+    const vectors = z.object({ size: z.literal(embedding.dimensions), distance: z.literal(embedding.distance) });
+    if (!vectors.safeParse(info?.result?.config?.params?.vectors).success) {
+      throw new AppError(503, 'QDRANT_COLLECTION_MISMATCH', `Collection phải dùng vector ${embedding.dimensions} chiều và ${embedding.distance}. Hãy chọn collection riêng cho Restore.`);
+    }
     if (info.result.config.params.sparse_vectors?.[LEXICAL_VECTOR]?.modifier !== 'idf') {
       // Additive upgrade: retains the existing dense vector and every point.
       try { await this.request('PUT', `/vectors/${LEXICAL_VECTOR}`, { sparse: { modifier: 'idf' } }, signal); }
@@ -83,7 +87,7 @@ export class QdrantStore implements VectorStore {
 
   async upsert(points: VectorPoint[], signal: AbortSignal) {
     if (!points.length) return;
-    if (points.some((point) => point.vector.length !== EMBEDDING_DIMENSIONS || point.vector.some((v) => !Number.isFinite(v)))) {
+    if (points.some((point) => point.vector.length !== embedding.dimensions || point.vector.some((v) => !Number.isFinite(v)))) {
       throw new AppError(503, 'AI_EMBEDDING_INVALID', 'Vector tài liệu không hợp lệ.');
     }
     const result = await this.request('PUT', '/points?wait=true&ordering=strong', {
@@ -98,16 +102,16 @@ export class QdrantStore implements VectorStore {
     if (filters.categoryId) must.push({ key: 'categoryId', match: { value: filters.categoryId } });
     const filter = { must };
     const lexical = lexicalVector(query);
-    // 1. Tìm theo nghĩa bằng cosine (ngưỡng 0,55). Nhánh từ khóa chạy riêng nên vẫn có thể tìm thấy mã máy như S23.
+    // 1. Tìm theo nghĩa và từ khóa độc lập để vẫn có thể tìm thấy mã máy như S23.
     // 2. Giữ số ứng viên cố định để thứ hạng ổn định khi backend đọc từng trang và kiểm tra lại bằng SQL.
     const prefetch = [
-      { query: vector, filter, limit: SEARCH_LIMITS.candidates, score_threshold: 0.55 },
-      ...(lexical.indices.length ? [{ query: lexical, using: LEXICAL_VECTOR, filter, limit: SEARCH_LIMITS.candidates, score_threshold: 0.000001 }] : []),
+      { query: vector, filter, limit: search.candidates, score_threshold: search.denseThreshold },
+      ...(lexical.indices.length ? [{ query: lexical, using: LEXICAL_VECTOR, filter, limit: search.candidates, score_threshold: search.sparseThreshold }] : []),
     ];
     // 3. RRF gộp theo thứ hạng ở từng nhánh. Điểm sau khi gộp không còn là điểm cosine.
     const hybrid = {
-      prefetch, query: { fusion: 'rrf' }, filter,
-      limit: SEARCH_LIMITS.pageSize, offset, with_payload: false, with_vector: false,
+      prefetch, query: { fusion: search.fusion }, filter,
+      limit: Math.min(search.pageSize, search.candidates - offset), offset, with_payload: false, with_vector: false,
     };
     if (filters.checkRelevance) {
       // Với kho tài liệu, lấy thêm ID đạt ngưỡng cosine trong cùng một lần gửi HTTP.

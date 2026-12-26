@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { AppError } from '../../../../common/errors/app-error.js';
 import { parse } from '../../../../common/validation/schemas.js';
-import { keywordListings, searchListings, type FoundListing } from '../../rag/services/listings/listing-search.service.js';
+import { keywordListings, retrieve, searchListings, type FoundListing } from '../../rag/services/rag.service.js';
+import { RAG_CONFIG } from '../../rag/rag.config.js';
 import { isProviderRateLimit } from './rate-limit-fallback.js';
 import { findVisible } from '../../../listings/repositories/listing.repository.js';
 import { toListingDto } from '../../../listings/listing.dto.js';
 import { getMyStore } from '../../../commerce/services/store.service.js';
-import { retrieve } from '../../rag/services/rag.service.js';
-import { detailsArgs, knowledgeArgs, noArgs, searchArgs } from '../chat.validator.js';
+import { detailsArgs, knowledgeArgs, noArgs, searchArgs, searchToolArgs } from '../chat.validator.js';
 import type { AssistantReply } from '../chat.type.js';
 import type { AiProvider, Declaration, ListingCard, Source } from '../../shared/ai.type.js';
 import { redactValue } from '../../../../common/security/redaction.js';
@@ -20,7 +20,7 @@ import { categoryMetadata } from '../../rag/repositories/category.repository.js'
 import { attributeLines, toCard } from '../../rag/services/listings/listing-card.service.js';
 
 const definitions = [
-  { name: 'search_listings', description: 'Hybrid semantic and keyword search of available listings. Supply natural-language q plus separate brand, categoryId, area (city/province the user named), condition (only when the user asked for one; USED means any used item) and VND price filters, including constraints from prior turns.', schema: searchArgs },
+  { name: 'search_listings', description: 'Search available listings by product or model (q), preferences (context), brand, categoryId, subcategoryId, area, condition and VND price filters. Set refine to reuse the previous search, clear to remove filters.', schema: searchToolArgs },
   { name: 'listing_details', description: 'Read up to three public listings by IDs returned by search, to compare current details.', schema: detailsArgs },
   { name: 'my_quota', description: 'Read the signed-in user current plan, usage and remaining listing/draft quotas.', schema: noArgs },
   { name: 'my_seller_insights', description: 'Read the signed-in Professional seller analytics for the last seven complete Vietnam days and the preceding seven days: listing opens, top listings, distinct searchers and Feed reach. No user ID argument.', schema: noArgs },
@@ -44,16 +44,22 @@ export class ToolSession {
   knowledge: Source[] = [];
   /** Lượt này có lần tìm tin phải bỏ Gemini, tìm theo từ khoá */
   keywordFallback = false;
+  searched = false;
   constructor(private readonly userId: string, private readonly provider: AiProvider, private readonly signal: AbortSignal) {}
 
-  async execute(name: string, args: unknown): Promise<unknown> {
+  async execute(name: string, args: unknown, keywordOnly = false): Promise<unknown> {
     validateTool(name, args);
     switch (name) {
       case 'search_listings': {
         const input = parse(searchArgs, args);
         let found: FoundListing[], mode = 'hybrid';
         try {
-          found = await searchListings(input, this.provider, this.signal);
+          if (keywordOnly) {
+            mode = 'keyword';
+            found = await keywordListings(input);
+          } else {
+            found = await searchListings(input, this.provider, this.signal);
+          }
         } catch (error) {
           // Gemini 429 khi tạo vector cho câu tìm: vẫn trả tin bằng cách tìm theo từ khoá
           if (!isProviderRateLimit(error)) throw error;
@@ -62,7 +68,9 @@ export class ToolSession {
         }
         const items = found.filter(item => !containsInstruction(item.title));
         const metadata = await categoryMetadata(items.map(item => item.categoryId));
-        this.reply.listings = redactValue(items.map(item => toCard(item, metadata.get(item.categoryId ?? ''))));
+        this.reply.listings = redactValue(items.map(item => toCard(item, metadata.get(item.categoryId ?? ''))))
+          .filter(card => !containsInstruction(JSON.stringify(card)));
+        this.searched = true;
         return { items: this.reply.listings, returned: items.length, mode, instruction: 'These are matching indexed listings, not a complete inventory. Do not infer that no listings exist from an empty result.' };
       }
       case 'listing_details': {
@@ -75,7 +83,9 @@ export class ToolSession {
           if (containsInstruction(dto.title) || containsInstruction(dto.description) || containsInstruction(JSON.stringify(dto.attributes))) continue;
           const metadata = (await categoryMetadata([dto.categoryId])).get(dto.categoryId ?? '');
           const card: ListingCard = toCard(dto, metadata);
-          this.reply.listings = [...this.reply.listings.filter((item) => item.id !== id), card].slice(-5);
+          // Giữ đủ thẻ tìm kiếm và các tin đang so sánh, kể cả khi Top K nhỏ hơn số tin cần xem.
+          this.reply.listings = [...this.reply.listings.filter((item) => item.id !== id), card]
+            .slice(-Math.max(RAG_CONFIG.ranking.topK, ids.length));
           items.push(redactValue({ ...card, description: dto.description, condition: dto.condition, attributes: dto.attributes,
             specs: attributeLines(dto.attributes, metadata, dto.subcategoryId).map(line => line.text) }));
         }
@@ -96,7 +106,7 @@ export class ToolSession {
         const data = await getInsights(this.userId);
         if (!data.professional) throw new AppError(403, 'PROFESSIONAL_REQUIRED', 'Gói người bán Professional đã hết hạn.');
         const top = data.top.filter(item => !containsInstruction(item.title));
-        this.reply.listings = top.map(item => ({ id: item.id, title: item.title, price: item.price, areaLabel: '' }));
+        this.reply.listings = top.slice(0, 5).map(item => ({ id: item.id, title: item.title, price: item.price, areaLabel: '' }));
         return redactValue({ ...data, top, listingViews: undefined,
           keywords: data.keywords.filter(item => !containsInstruction(item.keyword)),
           feeds: data.feeds.map(({ text, ...row }) => ({ ...row, text: containsInstruction(text) ? '' : text })),

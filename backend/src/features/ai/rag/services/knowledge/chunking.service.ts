@@ -1,11 +1,14 @@
-const MAX_CHUNK = 1500;
-export const MAX_CHUNKS = 40;
+import { RAG_CONFIG } from '../../rag.config.js';
+
+const { maxChunkSize, maxChunks, overlap } = RAG_CONFIG.chunking;
 
 /** Một mục của tài liệu. heading rỗng khi phần chữ đó không có đề mục. */
 export type Section = { heading: string; body: string };
 
 /** Đề mục là dòng ngắn đứng đầu một khối (sau dòng trống), không phải gạch đầu dòng hay câu trọn vẹn. */
 function headingOf(line: string): string | undefined {
+  // Tiêu đề quá dài sẽ được xử lý như văn bản để vẫn còn chỗ cho nội dung mới.
+  if (line.length + 3 + overlap >= maxChunkSize) return undefined;
   const markdown = line.match(/^#{1,6}\s+(.+)$/)?.[1];
   if (markdown) return markdown.trim();
   return line.length <= 120 && !/^[-*•\d]/.test(line) && !/[.:;,!?}\]]$/.test(line) ? line : undefined;
@@ -43,27 +46,56 @@ function splitSections(title: string, content: string): Section[] {
   });
 }
 
-/** Cắt ở cuối dòng. Dòng dài hơn giới hạn thì cắt ở cuối câu hoặc giữa hai từ. */
+/** Ưu tiên cuối dòng, cuối câu rồi khoảng trắng. Đoạn sau lùi lại overlap ký tự. */
 function splitBody(body: string, limit: number): string[] {
   const parts: string[] = [];
-  let rest = body.trim();
-  while (rest.length > limit) {
-    const head = rest.slice(0, limit + 1);
-    const cut = [head.lastIndexOf('\n'), head.lastIndexOf('. ') + 1, head.lastIndexOf(' ')].find(at => at >= limit / 3) ?? limit;
-    parts.push(rest.slice(0, cut).trim());
-    rest = rest.slice(cut).trim();
+  const text = body.trim();
+  let start = 0;
+  while (start + limit < text.length) {
+    const head = text.slice(start, start + limit + 1);
+    // Điểm cắt phải vượt phần lặp để mỗi vòng đều đọc thêm nội dung.
+    const cut = [head.lastIndexOf('\n'), head.lastIndexOf('. ') + 1, head.lastIndexOf(' ')]
+      .find(at => at >= limit / 3 && at > overlap) ?? limit;
+    let end = start + cut;
+    // Tránh cắt đôi ký tự Unicode có hai đơn vị UTF-16, ví dụ emoji.
+    if (/[\uDC00-\uDFFF]/.test(text[end])) end--;
+    parts.push(text.slice(start, end));
+    start = Math.max(start + 1, end - overlap);
+    if (/[\uDC00-\uDFFF]/.test(text[start])) start++;
   }
-  return rest ? [...parts, rest] : parts;
+  if (start < text.length) parts.push(text.slice(start));
+  return parts;
 }
 
-/** Mỗi đoạn nằm trọn trong một mục. Dòng đầu là "# đề mục" để đọc lại được tên mục khi trích nguồn. */
+/** Tính tiêu đề vào giới hạn độ dài, nhưng chỉ lặp phần thân trong cùng một mục. */
 export function chunkText(title: string, content: string): string[] {
-  const chunks = splitSections(title, content).flatMap(({ heading, body }) => {
+  const sections = splitSections(title, content).map(({ heading, body }) => {
     const prefix = heading ? `# ${heading}\n` : '';
-    return splitBody(body, MAX_CHUNK - prefix.length).map(part => prefix + part);
+    return splitBody(body, maxChunkSize - prefix.length).map(part => prefix + part);
   });
-  // Tài liệu rất nhiều mục nhỏ (như danh mục sản phẩm): cắt theo độ dài để không vượt số đoạn cho phép.
-  return chunks.length <= MAX_CHUNKS ? chunks : splitBody(content, MAX_CHUNK);
+  const chunks = sections.flat();
+  if (chunks.length <= maxChunks) return chunks;
+
+  // Khi có quá nhiều mục nhỏ, ghép các mục ngắn liền kề. Giữ nguyên các mục dài đã chia.
+  const packed: string[] = [];
+  let group = '';
+  for (const parts of sections) {
+    if (parts.length === 1) {
+      const item = parts[0].replace(/^# /, '');
+      if (group && group.length + 2 + item.length <= maxChunkSize) {
+        group += '\n\n' + item;
+        continue;
+      }
+      if (group) packed.push(group);
+      group = item;
+    } else {
+      if (group) packed.push(group);
+      group = '';
+      packed.push(...parts);
+    }
+  }
+  if (group) packed.push(group);
+  return packed;
 }
 
 /** Đọc lại đề mục và nội dung từ một đoạn đã lưu. Đoạn lập chỉ mục trước đây không có đề mục. */

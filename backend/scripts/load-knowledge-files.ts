@@ -7,7 +7,7 @@ import { AppError } from '../src/common/errors/app-error.js';
 import { withQuotaTransaction } from '../src/features/commerce/index.js';
 import { knowledgeBody, normalizeKnowledge } from '../src/features/content/content.validator.js';
 import { configuredProvider } from '../src/features/ai/shared/gemini.provider.js';
-import { chunkText } from '../src/features/ai/rag/services/chunking.service.js';
+import { chunkText } from '../src/features/ai/rag/services/knowledge/chunking.service.js';
 import { indexDocument } from '../src/features/ai/rag/services/rag.service.js';
 
 // Nạp mọi file .md trong một thư mục vào kho tài liệu của trợ lý AI. Dòng đầu của file là tên tài liệu.

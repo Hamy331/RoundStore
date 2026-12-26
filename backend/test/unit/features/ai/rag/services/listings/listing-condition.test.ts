@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { conditionFilterOf, conditionNameOf, conditionsFor } from '../../../../../../../src/features/ai/rag/services/listings/listing-condition.service.js';
 import { filters } from '../../../../../../../src/features/ai/rag/repositories/listing-index.repository.js';
-import { decide, localDecision } from '../../../../../../../src/features/ai/chat/services/chat-intent.js';
+import { prepareSearch } from '../../../../../../../src/features/ai/chat/services/shopping.service.js';
 import { emptyState } from '../../../../../../../src/features/ai/chat/services/chat-memory.js';
 import { searchReply } from '../../../../../../../src/features/ai/chat/services/shopping.service.js';
 import { searchArgs } from '../../../../../../../src/features/ai/chat/chat.validator.js';
 
-const search = (slots: any) => decide(emptyState(), { intent: 'shopping', newSearch: true, searchNow: true, slots });
+const search = (slots: any) => prepareSearch({ ...emptyState(), slots }, { q: '', refine: true }, undefined, []);
 
 test('only known condition codes filter; free text from older conversations does not', () => {
   assert.equal(conditionFilterOf('LIKE_NEW'), 'LIKE_NEW');
@@ -39,7 +39,7 @@ test('the reply names the condition and offers to drop it when nothing matches',
   const none = searchReply(slots, []);
   assert.match(none.text, /bỏ lọc tình trạng hoặc nới ngân sách/);
   assert.deepEqual(none.suggestions, ['Tình trạng nào cũng được', 'Không giới hạn ngân sách', 'Bắt đầu lại']);
-  const relaxed = localDecision(search(slots).state, none.suggestions![0])!;
+  const relaxed = prepareSearch({ ...emptyState(), slots }, { q: '', refine: true, clear: ['condition'] }, undefined, []);
   assert.equal(relaxed.search?.condition, undefined);
   assert.equal(relaxed.search?.q, 'iPhone');
   assert.equal(relaxed.search?.maxPrice, '10000000');

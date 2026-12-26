@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 // Khi backend khởi động, đọc và kiểm tra toàn bộ file Markdown trong templates/ một lần.
 // Mỗi file có id, version và nội dung. Khi sửa nội dung, tăng version để so sánh kết quả đánh giá.
 
-export const PROMPT_IDS = ['chat-system', 'chat-extract', 'chat-verify', 'write', 'review'] as const;
+export const PROMPT_IDS = ['chat-system', 'chat-verify', 'write', 'review'] as const;
 export type PromptId = (typeof PROMPT_IDS)[number];
 
 export type Prompt = {

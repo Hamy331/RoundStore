@@ -4,8 +4,8 @@ import { AppError } from '../../../common/errors/app-error.js';
 import type { AiProvider, Content, Declaration } from './ai.type.js';
 import { prompt, type Prompt } from '../prompts/prompt.service.js';
 import { redact, redactValue } from '../../../common/security/redaction.js';
-import { extractionSchema } from './extraction.schema.js';
 import { assertAiConfigured } from '../ai.config.js';
+import { RAG_CONFIG } from '../rag/rag.config.js';
 
 /** Lý do Gemini chặn câu trả lời vì nội dung nhạy cảm */
 const SAFETY_FINISH = ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'IMAGE_SAFETY'];
@@ -32,13 +32,27 @@ function retryDelay(header: string | null) {
   return Number.isNaN(wait) ? backoff : Math.max(backoff, wait);
 }
 
+/** Key vừa hết hạn mức hoặc bị từ chối thì nghỉ một phút, các lần gọi sau dùng key kia trước */
+const KEY_REST_MS = 60_000;
+/** Hạn mức Gemini tính theo từng model, nên nhớ theo cặp model + key. Dùng chung vì mỗi lượt tạo provider mới. */
+const restingUntil = new Map<string, number>();
+
+/** Lỗi do key (hết hạn mức, bị khóa, sai key): đổi key có thể gọi được. Key sai thì Gemini trả 400 API_KEY_INVALID. */
+async function keyFailed(response: Response) {
+  if ([401, 403, 429].includes(response.status)) return true;
+  return response.status === 400 && (await response.clone().text()).includes('API_KEY_INVALID');
+}
+
 export class GeminiProvider implements AiProvider {
   readonly embeddingModel: string;
   private readonly model: string;
   /** Model cho tác vụ xem ảnh (generateJson), mặc định như GEMINI_MODEL */
   private readonly visionModel: string;
-  /** [fetcher]: hàm gửi HTTP, mặc định fetch thật; test truyền hàm giả để không gọi Gemini */
-  constructor(private readonly key: string, private readonly fetcher: typeof fetch = fetch) {
+  /**
+   * [fetcher]: hàm gửi HTTP, mặc định fetch thật; test truyền hàm giả để không gọi Gemini.
+   * [backupKey]: key dự phòng, dùng khi [key] hết hạn mức hoặc bị từ chối
+   */
+  constructor(private readonly key: string, private readonly fetcher: typeof fetch = fetch, private readonly backupKey?: string) {
     this.model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
     this.embeddingModel = process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-2';
     this.visionModel = process.env.GEMINI_VISION_MODEL || this.model;
@@ -68,13 +82,30 @@ export class GeminiProvider implements AiProvider {
     return this.fetcher(url, options);
   }
 
+  /** Gửi bằng key chính, lỗi do key thì gửi lại đúng một lần bằng key dự phòng (nếu có) */
+  private async fetchWithBackup(model: string, url: string, body: string, signal: AbortSignal) {
+    const send = (key: string) => this.fetchWithRetry(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body, signal,
+    });
+    if (!this.backupKey || this.backupKey === this.key) return send(this.key);
+    const resting = (key: string) => (restingUntil.get(`${model}:${key}`) ?? 0) > Date.now();
+    const keys = resting(this.key) && !resting(this.backupKey) ? [this.backupKey, this.key] : [this.key, this.backupKey];
+    const first = await send(keys[0]);
+    if (!await keyFailed(first)) return first;
+    restingUntil.set(`${model}:${keys[0]}`, Date.now() + KEY_REST_MS);
+    console.warn(`[ai] gemini ${keys[0] === this.key ? 'primary' : 'backup'} key failed (${first.status}), trying the other key`);
+    const second = await send(keys[1]);
+    if (!await keyFailed(second)) return second;
+    restingUntil.set(`${model}:${keys[1]}`, Date.now() + KEY_REST_MS);
+    // Một key hết hạn mức thì báo 429, để trợ lý vẫn chuyển sang tìm bằng từ khóa.
+    return first.status === 429 ? first : second;
+  }
+
   /** Che nội dung lỗi của Gemini và chuyển thành mã lỗi chung của ứng dụng. */
   private async request(model: string, method: string, body: unknown, signal: AbortSignal) {
     try {
-      const response = await this.fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${method}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.key },
-        body: JSON.stringify(body), signal,
-      });
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:${method}`;
+      const response = await this.fetchWithBackup(model, url, JSON.stringify(body), signal);
       if (response.status === 429) throw new AppError(503, 'AI_PROVIDER_RATE_LIMIT', 'Gemini đã chạm hạn mức. Vui lòng đợi một lúc rồi thử lại.');
       if (response.status === 401 || response.status === 403) throw new AppError(503, 'AI_PROVIDER_ACCESS_DENIED', 'Gemini từ chối quyền truy cập. Kiểm tra API key và quyền dùng model.');
       if (response.status === 400 || response.status === 404) throw new AppError(503, 'AI_PROVIDER_REQUEST_INVALID', 'Yêu cầu hoặc model Gemini chưa phù hợp. Quản trị viên cần kiểm tra cấu hình.');
@@ -87,13 +118,13 @@ export class GeminiProvider implements AiProvider {
     }
   }
 
-  async generate(contents: Content[], declarations: Declaration[], signal: AbortSignal, mustCallTool = false): Promise<Content> {
+  async generate(contents: Content[], declarations: Declaration[], signal: AbortSignal, mode: 'AUTO' | 'ANY' | 'NONE' = 'AUTO'): Promise<Content> {
     // chat-system.md hướng dẫn Gemini trả lời và chọn công cụ trong danh sách bên dưới.
     const system = prompt('chat-system');
     const body = {
       systemInstruction: { parts: [{ text: system.text }] }, contents: contents.map(content => content.role === 'model' ? content : redactValue(content)),
       tools: [{ functionDeclarations: declarations }],
-      ...(mustCallTool ? { toolConfig: { functionCallingConfig: { mode: 'ANY' } } } : {}),
+      toolConfig: { functionCallingConfig: { mode } },
       generationConfig: { maxOutputTokens: 4096, temperature: 0.2 },
     };
     const data = generated.safeParse(await this.request(this.model, 'generateContent', body, signal));
@@ -107,28 +138,13 @@ export class GeminiProvider implements AiProvider {
 
   async embed(text: string, signal: AbortSignal): Promise<number[]> {
     const data = await this.request(this.embeddingModel, 'embedContent', {
-      content: { parts: [{ text: redact(text) }] }, outputDimensionality: 768,
+      content: { parts: [{ text: redact(text) }] }, outputDimensionality: RAG_CONFIG.embedding.dimensions,
     }, signal);
-    const parsed = z.object({ embedding: z.object({ values: z.array(z.number().finite()).length(768) }) }).safeParse(data);
+    const parsed = z.object({ embedding: z.object({ values: z.array(z.number().finite()).length(RAG_CONFIG.embedding.dimensions) }) }).safeParse(data);
     if (!parsed.success || !parsed.data.embedding.values.some((value) => value !== 0)) {
       throw new AppError(503, 'AI_EMBEDDING_INVALID', 'Chưa tạo được chỉ mục tài liệu.');
     }
     return parsed.data.embedding.values;
-  }
-
-  async extractNeeds(input: unknown, signal: AbortSignal): Promise<unknown> {
-    const { $schema: _, ...schema } = z.toJSONSchema(extractionSchema);
-    // chat-extract.md hướng dẫn Gemini tách ý định và bộ lọc từ câu hỏi, trả về JSON.
-    const extract = prompt('chat-extract');
-    const data = generated.safeParse(await this.request(this.model, 'generateContent', {
-      systemInstruction: { parts: [{ text: extract.text }] },
-      contents: [{ role: 'user', parts: [{ text: JSON.stringify(redactValue(input)) }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 700, responseMimeType: 'application/json', responseJsonSchema: schema },
-    }, signal));
-    const candidate = data.success ? data.data.candidates?.[0] : undefined;
-    if (candidate?.finishReason !== 'STOP' || candidate.content?.parts.some(p => p.functionCall)) return null;
-    try { return JSON.parse(candidate.content?.parts.filter(p => !p.thought).map(p => p.text ?? '').join('') ?? ''); }
-    catch { return null; }
   }
 
   /**
@@ -173,5 +189,5 @@ export class GeminiProvider implements AiProvider {
 /** Gemini thật theo .env; máy chủ chưa bật AI thì ném 503 AI_NOT_CONFIGURED */
 export function configuredProvider(): GeminiProvider {
   assertAiConfigured();
-  return new GeminiProvider(process.env.GEMINI_API_KEY!.trim());
+  return new GeminiProvider(process.env.GEMINI_API_KEY!.trim(), fetch, process.env.GEMINI_API_KEY_BACKUP?.trim() || undefined);
 }

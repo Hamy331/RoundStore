@@ -3,24 +3,23 @@ import test from 'node:test';
 import { prisma } from '../../../../../../src/lib/prisma.js';
 import { ToolSession, validateTool } from '../../../../../../src/features/ai/chat/services/chat-tools.js';
 import { evidenceFallback, missingEvidence } from '../../../../../../src/features/ai/chat/services/reply-guard.js';
-import { localDecision, requiredTools } from '../../../../../../src/features/ai/chat/services/chat-intent.js';
-import { emptyState, readState } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
+import { emptyState, readState, rememberTool } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
 
-test('seller analytics questions bypass product extraction and retain analytics context for the previous period', () => {
-  const state = { ...emptyState(), intent: 'shopping' as const, pending: 'budget' as const };
-  const decision = localDecision(state, 'Hỏi về Shop của tôi')!;
-  assert.equal(decision.state.intent, 'insights');
-  assert.equal(decision.state.pending, null);
-  const restored = readState(JSON.parse(JSON.stringify(decision.state)));
-  assert.equal(localDecision(restored, 'Kỳ trước thì sao?')?.state.intent, 'insights');
-  assert.equal(localDecision(emptyState(), 'Ask about my Shop')?.state.intent, 'insights');
+test('analytics is recorded after tool execution and retains prior shopping filters', () => {
+  const state = emptyState();
+  state.slots = { query: 'ghế' };
+  state.pending = 'budget';
+  rememberTool(state, 'my_seller_insights', { professional: true });
+  const restored = readState(JSON.parse(JSON.stringify(state)));
+  assert.equal(restored.intent, 'insights');
+  assert.equal(restored.pending, null);
+  assert.deepEqual(restored.slots, { query: 'ghế' });
 });
 
 test('seller insights require current evidence and rejects cross-account arguments', () => {
   assert.throws(() => validateTool('my_seller_insights', { userId: 'victim' }));
   assert.deepEqual(validateTool('my_seller_insights', {}), {});
-  assert.deepEqual(requiredTools('Hỏi về Shop của tôi', []), ['my_seller_insights']);
-  assert.equal(missingEvidence(requiredTools('Shop của tôi có bao nhiêu lượt mở?', []), []), true);
+  assert.equal(missingEvidence(['my_seller_insights'], []), true);
 });
 
 test('the assistant rejects expired Professional access before reading statistics', async () => {

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { AppError } from '../../../../../../src/common/errors/app-error.js';
 import type { AiProvider, Content } from '../../../../../../src/features/ai/shared/ai.type.js';
 import { emptyState } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
-import { decide, fallbackDecision } from '../../../../../../src/features/ai/chat/services/chat-intent.js';
+import { fallbackSearch } from '../../../../../../src/features/ai/chat/services/rate-limit-fallback.js';
 import { runConversation } from '../../../../../../src/features/ai/chat/services/chat-conversation.js';
 import { declarations } from '../../../../../../src/features/ai/chat/services/chat-tools.js';
 
@@ -17,14 +17,14 @@ test('local fallback reads product name and budget from a shopping question', ()
     ['Tìm điện thoại Samsung từ 2,5 triệu', { q: 'điện thoại Samsung', minPrice: '2500000' }],
     ['tìm tủ lạnh dưới 500k', { q: 'tủ lạnh', maxPrice: '500000' }],
   ];
-  for (const [message, expected] of cases) assert.deepEqual(fallbackDecision(emptyState(), message)?.search, expected, message);
+  for (const [message, expected] of cases) assert.deepEqual(fallbackSearch(emptyState(), message), expected, message);
 });
 
-test('local fallback asks for a product when none is named and skips non-shopping questions', () => {
-  assert.equal(fallbackDecision(emptyState(), 'Tìm sản phẩm dưới 5 triệu')?.reply?.text, 'Bạn muốn tìm sản phẩm gì?');
-  assert.equal(fallbackDecision(emptyState(), 'Chính sách đổi trả thế nào?'), undefined);
-  const shopping = decide(emptyState(), { intent: 'shopping', slots: { query: 'laptop' }, newSearch: true, searchNow: true }).state;
-  assert.deepEqual(fallbackDecision(shopping, 'MacBook')?.search, { q: 'MacBook' });
+test('local fallback skips empty requests and skips non-shopping questions', () => {
+  assert.equal(fallbackSearch(emptyState(), 'Tìm sản phẩm dưới 5 triệu'), undefined);
+  assert.equal(fallbackSearch(emptyState(), 'Chính sách đổi trả thế nào?'), undefined);
+  const shopping = { ...emptyState(), intent: 'shopping' as const, slots: { query: 'laptop' } };
+  assert.deepEqual(fallbackSearch(shopping, 'MacBook'), { q: 'MacBook' });
 });
 
 test('Gemini 429 after listings were found returns those listings instead of an error', async () => {
@@ -44,14 +44,29 @@ test('Gemini 429 after listings were found returns those listings instead of an 
   assert.deepEqual(result.contents.map(content => content.role), ['user', 'model']);
 });
 
-test('Gemini 429 with no listings found still reports the rate limit', async () => {
+test('Gemini 429 outside shopping still reports the rate limit', async () => {
   const provider: AiProvider = { embeddingModel: 'test', embed: async () => [], generate: async () => { throw rateLimit(); } };
   await assert.rejects(runConversation({
     provider,
     history: [],
-    message: 'tìm iphone',
+    message: 'Hạn mức của tôi?',
     declarations,
-    execute: async () => ({ items: [] }),
+    execute: async () => assert.fail(),
     signal: signal(),
   }), { code: 'AI_PROVIDER_RATE_LIMIT' });
+});
+
+test('first-round 429 preserves keyword search, price and progress without a second model round', async () => {
+  const provider: AiProvider = { embeddingModel: 'test', embed: async () => [], generate: async () => { throw rateLimit(); } };
+  const result = await runConversation({
+    provider, message: 'Tìm iPhone dưới 5 triệu', declarations, signal: signal(),
+    execute: async (name, args, keywordOnly) => {
+      assert.equal(keywordOnly, true);
+      assert.equal(name, 'search_listings');
+      assert.deepEqual(args, { q: 'iPhone', maxPrice: '5000000' });
+      return { items: [{ id: 'a' }] };
+    },
+  });
+  assert.deepEqual(result.state.results, ['a']);
+  assert.match(result.text, /từ khoá/);
 });

@@ -1,88 +1,65 @@
-import type { AssistantEvent } from '../chat.type.js';
-import type { ToolSession } from './chat-tools.js';
-import { decide, type Decision } from './chat-intent.js';
+import { AppError } from '../../../../common/errors/app-error.js';
+import { parse } from '../../../../common/validation/schemas.js';
+import { searchArgs, searchToolArgs } from '../chat.validator.js';
+import type { activeCategories } from '../../rag/repositories/category.repository.js';
+import type { Evidence } from './reply-guard.js';
 import type { ListingCard } from '../../shared/ai.type.js';
 import type { ConversationState } from './chat-memory.js';
 import { provinceNameOf } from '../../rag/services/listings/listing-area.service.js';
-import { CONDITION_NAMES, conditionNameOf } from '../../rag/services/listings/listing-condition.service.js';
+import { CONDITION_NAMES, conditionFilterOf, conditionNameOf } from '../../rag/services/listings/listing-condition.service.js';
 
 type Slots = ConversationState['slots'];
 type Details = ListingCard & { description?: string; condition?: string | null; specs?: string[] };
 
-/** Nhánh mua sắm của handleDecision(). Đọc từ trên xuống để theo dõi một lượt hỏi. */
-export async function executeShopping(
-  decision: Decision,
-  session: ToolSession,
-  emit: ((event: AssistantEvent) => void) | undefined,
-  signal: AbortSignal,
-) {
-  // 1. Nếu người dùng nói “rẻ hơn”, đọc lại giá hiện tại của tin đã chọn.
-  // Với câu tìm thông thường hoặc yêu cầu xem chi tiết, đi thẳng đến bước 2.
-  if (decision.cheaper) {
-    emit?.({ type: 'status', stage: 'reading_listings' });
-    const data = await session.execute('listing_details', { ids: [decision.cheaper] }) as { items: { price: string }[] };
-    signal.throwIfAborted();
-    // Tin này chỉ dùng làm mốc giá. Bỏ thẻ vừa đọc để lát nữa chỉ hiển thị kết quả mới.
-    session.reply.listings = [];
-    if (!data.items.length) {
-      decision.state.selected = [];
-      session.reply.text = 'Tin được chọn không còn khả dụng. Bạn chọn tin khác hoặc tìm lại nhé.';
-      return;
-    }
+export type Catalog = Pick<Awaited<ReturnType<typeof activeCategories>>[number], 'id' | 'name' | 'subcategories'>[];
 
-    // Giá mới phải thấp hơn giá tin đã chọn ít nhất 1 đồng và vẫn trong ngân sách cũ.
-    const maxPrice = Math.min(Math.ceil(Number(data.items[0].price)) - 1, Number(decision.state.slots.maxPrice ?? Infinity));
-    if (maxPrice < 0 || (decision.state.slots.minPrice && Number(decision.state.slots.minPrice) > maxPrice)) {
-      session.reply.text = 'Không thể tìm rẻ hơn với mức giá tối thiểu hiện tại. Bạn muốn đổi khoảng giá không?';
-      return;
-    }
+/** Chỉ chạy sau khi Gemini đã chọn search_listings. Không tự chọn tool theo câu hỏi. */
+export function prepareSearch(state: ConversationState, args: unknown, catalog: Catalog | undefined, evidence: Evidence[]) {
+  const { refine, clear, askBudget, cheaperThanId, q, context, ...filters } = parse(searchToolArgs, args);
+  const old = state.slots;
+  const reuse = (refine || cheaperThanId) && !(filters.categoryId && old.categoryId && filters.categoryId !== old.categoryId);
+  const slots: Slots = reuse ? { ...old } : {};
+  for (const key of clear ?? []) delete slots[key === 'context' ? 'preferences' : key];
+  if (q && q !== slots.query) {
+    delete slots.subcategoryId;
+    delete slots.attributes;
+  }
+  Object.assign(slots, filters);
+  if (q.trim()) slots.query = q.trim();
+  if (context !== undefined) slots.preferences = context;
 
-    // Giữ các điều kiện khác và tạo lại yêu cầu tìm kiếm với giá trần mới.
-    decision.state.slots.maxPrice = String(maxPrice);
-    const search = decide(decision.state, { intent: 'shopping', slots: {}, newSearch: false, searchNow: true });
-    decision.search = search.search;
-    if (!decision.search) {
-      session.reply.text = 'Bạn muốn tìm rẻ hơn loại sản phẩm nào?';
-      return;
-    }
+  // Chỉ dùng mã danh mục có thật. Danh mục con sai thì tìm theo danh mục cha.
+  if (catalog) {
+    const category = catalog.find(item => item.id === slots.categoryId);
+    if (slots.categoryId && !category) throw new AppError(400, 'UNKNOWN_CATEGORY', 'Danh mục không hợp lệ.');
+    if (!category?.subcategories?.some(item => item.id === slots.subcategoryId)) delete slots.subcategoryId;
   }
 
-  // 2. Chọn công cụ theo yêu cầu, rồi báo tiến trình để giao diện cập nhật.
-  const tool = decision.details ? 'listing_details' : 'search_listings';
-  emit?.({ type: 'status', stage: decision.details ? 'reading_listings' : 'searching_listings' });
-
-  // 3. F12 vào execute() trong chat-tools.ts để xem cách lấy dữ liệu.
-  // Công cụ trả về items và điền các thẻ sản phẩm vào session.reply.listings.
-  const args = decision.details ? { ids: decision.details } : decision.search;
-  const data = await session.execute(tool, args) as { items: Details[] };
-  signal.throwIfAborted();
-
-  if (!decision.details) {
-    // 4a. Tìm sản phẩm. Lưu ID theo thứ tự hiển thị để hiểu “cái thứ hai” ở lượt sau.
-    // Danh sách đã thay đổi nên bỏ lựa chọn cũ.
-    decision.state.results = session.reply.listings.map(item => item.id);
-    decision.state.selected = [];
-
-    // Số tin và gợi ý lấy từ các thẻ vừa tìm được. Câu về nhu cầu (lead) có sẵn từ lượt đọc câu hỏi, không gọi Gemini thêm.
-    const reply = searchReply(decision.state.slots, session.reply.listings, decision.lead);
-    session.reply.text = reply.text;
-    if (reply.suggestions) session.reply.suggestions = reply.suggestions;
-  } else {
-    // 4b. Xem chi tiết hoặc so sánh. Chỉ giữ lựa chọn còn hiển thị.
-    const visible = new Set(session.reply.listings.map(item => item.id));
-    decision.state.selected = decision.state.selected.filter(id => visible.has(id));
-    session.reply.text = detailsReply(data.items, decision.details.length);
+  // Giá mốc phải đến từ lần đọc chi tiết trong chính lượt này.
+  if (cheaperThanId) {
+    const details = evidence.filter(e => e.tool === 'listing_details').flatMap(e => (e.data as { items: ListingCard[] }).items);
+    const price = Number(details.reverse().find(item => item.id === cheaperThanId)?.price);
+    if (!Number.isFinite(price) || price <= 0) throw new AppError(400, 'INVALID_PRICE_REFERENCE', 'Cần đọc lại tin có giá hợp lệ.');
+    slots.maxPrice = String(Math.min(Math.ceil(price) - 1, Number(old.maxPrice ?? Infinity), Number(slots.maxPrice ?? Infinity)));
   }
 
-  // 5. Giới hạn độ dài câu trả lời trước khi chat.service.ts lưu và trả về cho app.
-  session.reply.text = session.reply.text.slice(0, 8000);
+  const { query, preferences, attributes, condition, ...rest } = slots;
+  const terms = [query, ...Object.values(attributes ?? {})].filter(Boolean);
+  const code = conditionFilterOf(condition);
+  const hint = [preferences, condition, slots.area].filter(Boolean).join(', ').slice(0, 200);
+  const search = parse(searchArgs, {
+    q: terms.join(' ').slice(0, 100),
+    ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value != null)),
+    ...(code && { condition: code }), ...(hint && { context: hint }),
+  });
+  return { slots, search, askBudget: askBudget && !slots.minPrice && !slots.maxPrice };
 }
 
 /**
  * Lời dẫn cho kết quả tìm: nói rõ có bao nhiêu tin đúng sản phẩm hỏi, tin cùng loại để tham khảo, hoặc chưa có tin nào.
  * Thông tin từng tin nằm trên thẻ (ảnh, giá, tình trạng, thông số) nên lời dẫn không liệt kê lại, không ghi mã tin.
  */
-export function searchReply(slots: Slots, cards: ListingCard[], lead?: string): { text: string; suggestions?: string[] } {
+export function searchReply(slots: Slots, cards: ListingCard[]): { text: string; suggestions?: string[] } {
   // Đếm riêng tin khớp tên và tin cùng loại để người dùng biết kết quả nào chỉ để tham khảo.
   const exact = cards.filter((card) => card.match !== 'related').length;
   const related = cards.length - exact;
@@ -96,7 +73,7 @@ export function searchReply(slots: Slots, cards: ListingCard[], lead?: string): 
     const hint = condition ? `bỏ lọc tình trạng${priced ? ' hoặc nới ngân sách' : ''}`
       : priced ? 'nới ngân sách hoặc đổi sản phẩm khác' : 'đổi tên sản phẩm hoặc quay lại sau';
     return {
-      text: `Hiện chưa có tin ${what} nào đang bán trên RoundStore. Bạn thử ${hint} nhé.`,
+      text: `Mình chưa tìm thấy tin ${what} phù hợp trong lần tìm này. Bạn thử ${hint} nhé.`,
       suggestions: [...(condition ? ['Tình trạng nào cũng được'] : []), ...(priced ? ['Không giới hạn ngân sách'] : []), 'Bắt đầu lại'],
     };
   }
@@ -104,9 +81,8 @@ export function searchReply(slots: Slots, cards: ListingCard[], lead?: string): 
   // Nếu có tin, thêm lời dẫn và gợi ý thao tác theo số thẻ đang hiển thị.
   const lines = [exact
     ? `Mình tìm được ${exact} tin ${what} đang bán${related ? `, kèm ${related} tin cùng loại để bạn tham khảo` : ''}:`
-    : `Hiện chưa có tin ${what} đúng như bạn tìm. Đây là ${related} tin cùng loại gần nhất:`];
-  if (lead) lines.unshift(lead);
-  else if (slots.preferences) lines.push(`Mình đã ưu tiên tin hợp với nhu cầu “${slots.preferences}”. Bạn mở tin để xem kỹ thông số nhé.`);
+    : `Mình chưa tìm thấy tin ${what} đúng như bạn tìm. Đây là ${related} tin cùng loại gần nhất:`];
+  if (slots.preferences) lines.push(`Mình đã ưu tiên tin hợp với nhu cầu “${slots.preferences}”. Bạn mở tin để xem kỹ thông số nhé.`);
   return { text: lines.join('\n'), suggestions: cards.length >= 2 ? ['So sánh cái 1 và cái 2', 'Xem chi tiết cái 1'] : ['Xem chi tiết cái 1'] };
 }
 

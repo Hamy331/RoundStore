@@ -1,6 +1,7 @@
 import { redact, redactValue } from '../../../../common/security/redaction.js';
+import { detailsReply } from './shopping.service.js';
 import type { AiProvider } from '../../shared/ai.type.js';
-import { requiredTools } from './chat-intent.js';
+import { foldVietnamese as normalize } from '../../../../common/text/vietnamese.js';
 import { citedIds, READ_POLICY, withoutCitations } from './citations.js';
 
 export const NO_EVIDENCE = 'Mình chưa có đủ dữ liệu đã kiểm chứng để trả lời. Bạn thử nói rõ sản phẩm hoặc nội dung RoundStore cần tìm nhé.';
@@ -28,8 +29,23 @@ export function missingEvidence(required: string[], evidence: Evidence[]): boole
   return required.some(tool => !evidence.some(e => (tool === 'listings' ? listingTools.has(e.tool) : e.tool === tool) && hasData(e)));
 }
 
+// Chỉ kiểm tra câu trả lời sau khi chạy tool. Không dùng từ khóa để định tuyến câu hỏi.
+function claimSources(text: string): string[] {
+  const q = normalize(text);
+  const tools: string[] = [];
+  if (/shop (?:cua )?(?:toi|minh)|thong ke|luot (?:mo|xem)|hieu qua (?:feeds|bai)|tu khoa.*(?:tang|quan tam)|shop insights|my shop|analytics/.test(q)) tools.push('my_seller_insights');
+  if (/han muc|goi (?:hien tai|cua (?:toi|minh|ban))|con (?:may|bao nhieu).{0,25}(?:tin|nhap|luot)|quota/.test(q)) tools.push('my_quota');
+  if (/chinh sach|quy dinh|hoan tien|doi tra|tra hang|bao hanh|dieu khoan|gia goi|\bphi\b|(?:huong dan|cach) (?:dang tin|bao cao|doi tra|mua hang|luu nhap)|policy|refund/.test(q)) tools.push('search_knowledge');
+  if (/\b(?:tim|mua|gia|san pham|so sanh|dien thoai|laptop|iphone|samsung|re hon|cai thu|listing)\b/.test(q) && !tools.length) tools.push('listings');
+  return tools;
+}
+
 /** Nếu không xác minh được câu trả lời, dựng lại từ các trường do backend cung cấp. */
 export function evidenceFallback(evidence: Evidence[]): string {
+  if (evidence.length === 1 && evidence[0].tool === 'listing_details') {
+    const { items } = record(evidence[0].data);
+    if (items?.length) return redact(detailsReply(items, items.length)).slice(0, 7000);
+  }
   const lines: string[] = [];
   const seen = new Set<string>();
   for (const e of evidence) {
@@ -103,6 +119,7 @@ export function referencesMatch(text: string, evidence: Evidence[]): boolean {
 
 // chat-system.md trả dấu hiệu nội bộ. Không hiển thị phần chữ mô hình tự viết sau dấu hiệu.
 export function readRedirect(text: string) {
+  if (text.startsWith('[CHÀO]')) return 'greeting';
   if (text.startsWith('[TỪ CHỐI]')) return 'offscope';
   if (text.startsWith('[HỎI LẠI]')) return 'unclear';
   return undefined;
@@ -128,9 +145,10 @@ function rejected(reason: 'missing_data' | 'numbers_or_sources' | 'no_citation' 
   return evidenceFallback(evidence);
 }
 
-export async function guardedAnswer(provider: AiProvider, message: string, required: string[], candidate: string, evidence: Evidence[], signal: AbortSignal): Promise<string> {
+export async function guardedAnswer(provider: AiProvider, message: string, candidate: string, evidence: Evidence[], signal: AbortSignal): Promise<string> {
   // 1. Dữ liệu phải đến từ đúng công cụ trong lượt này. Không dùng lại số cũ trong lịch sử.
-  if (missingEvidence(required, evidence)) {
+  const required = [...new Set(evidence.map(item => item.tool))];
+  if (!evidence.length || missingEvidence(required, evidence)) {
     console.warn(`[ai] answer replaced: ${evidence.length ? 'nothing_found' : 'no_tool_call'} (${required.join(', ')})`);
     return NO_EVIDENCE;
   }
@@ -139,10 +157,8 @@ export async function guardedAnswer(provider: AiProvider, message: string, requi
   const fromKnowledge = evidence.some(e => e.tool === 'search_knowledge' && hasData(e));
   // Dòng đã dẫn nguồn nói về tài liệu, nên “hạn mức” hay “thống kê” ở đó cũng không phải số liệu của tài khoản.
   const uncited = fromKnowledge ? safe.split('\n').filter(line => !citedIds(line).length).join('\n') : safe;
-  const claims = requiredTools(uncited, []).filter(tool => tool !== 'listings' || !fromKnowledge);
+  const claims = claimSources(uncited).filter(tool => tool !== 'listings' || !fromKnowledge);
   if (missingEvidence(claims, evidence)) return rejected('missing_data', evidence);
-  if (!evidence.length) return 'Bạn muốn tìm sản phẩm hay hỏi nội dung nào về RoundStore? Bạn nói rõ thêm giúp mình nhé.';
-  if (!evidence.some(hasData)) return NO_EVIDENCE;
 
   // 2. Kiểm tra giá, hạn mức và nguồn. Câu trả lời dựa trên tài liệu phải dẫn nguồn.
   if (!referencesMatch(safe, evidence)) {
@@ -150,8 +166,7 @@ export async function guardedAnswer(provider: AiProvider, message: string, requi
     if (!kept || !referencesMatch(kept, evidence)) return rejected('numbers_or_sources', evidence);
     safe = kept;
   }
-  const needsSources = required.includes('search_knowledge') || evidence.some(e => e.tool === 'search_knowledge');
-  if (needsSources && !citedIds(safe).length) return rejected('no_citation', evidence);
+  if (fromKnowledge && !citedIds(safe).length) return rejected('no_citation', evidence);
 
   // 3. chat-verify.md đối chiếu ý nghĩa với dữ liệu thật, kể cả chính sách, hạn mức và thống kê.
   // Tối đa 10 giây trong thời gian còn lại của lượt. Nếu không xác minh được thì dùng dữ liệu gốc.

@@ -4,17 +4,17 @@ import type { AiProvider } from '../../../shared/ai.type.js';
 import type { VectorStore } from '../../rag.type.js';
 import { lexicalVector } from '../lexical.service.js';
 import { cleanupVectors } from '../cleanup.service.js';
-import { INDEX_TIMEOUT_MS, listingIndexConfig } from '../../../ai.config.js';
+import { RAG_CONFIG } from '../../rag.config.js';
 import { listingVectorStore } from '../../repositories/listing-vector.repository.js';
 import * as repository from '../../repositories/listing-index.repository.js';
 import { listingHash, listingText } from './listing-source.service.js';
 
 export async function syncListingIndex(provider: AiProvider, store: VectorStore = listingVectorStore()) {
-  const signal = AbortSignal.timeout(INDEX_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(RAG_CONFIG.indexing.timeoutMs);
   await store.ensureCollection(signal);
   await repository.retireHidden();
   await cleanupVectors(store);
-  const ids = await repository.pendingListings(provider.embeddingModel, store.collection, listingIndexConfig().AI_LISTING_INDEX_BATCH_SIZE);
+  const ids = await repository.pendingListings(provider.embeddingModel, store.collection, RAG_CONFIG.indexing.batchSize);
   let indexed = 0;
   for (const { id } of ids) {
     const listing = await repository.findPublicListing(id);

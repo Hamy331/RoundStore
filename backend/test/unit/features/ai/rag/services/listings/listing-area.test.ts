@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { provinceCodeOf, provinceNameOf } from '../../../../../../../src/features/ai/rag/services/listings/listing-area.service.js';
-import { decide } from '../../../../../../../src/features/ai/chat/services/chat-intent.js';
+import { prepareSearch } from '../../../../../../../src/features/ai/chat/services/shopping.service.js';
 import { emptyState } from '../../../../../../../src/features/ai/chat/services/chat-memory.js';
 import { searchReply } from '../../../../../../../src/features/ai/chat/services/shopping.service.js';
 
@@ -16,8 +16,7 @@ test('area text resolves to one province code; unknown or mixed areas stay unfil
 });
 
 test('the shopping search carries the area and the reply names the province', () => {
-  const decision = decide(emptyState(), { intent: 'shopping', newSearch: true, searchNow: true,
-    slots: { query: 'iPhone', maxPrice: '10000000', area: 'Ho Chi Minh City', condition: 'used' } });
+  const decision = prepareSearch(emptyState(), { q: 'iPhone', maxPrice: '10000000', area: 'Ho Chi Minh City', condition: 'USED' }, undefined, []);
   assert.equal(decision.search?.area, 'Ho Chi Minh City');
-  assert.equal(searchReply(decision.state.slots, []).text.includes('dưới 10 triệu ở Hồ Chí Minh'), true);
+  assert.equal(searchReply(decision.slots, []).text.includes('dưới 10 triệu ở Hồ Chí Minh'), true);
 });

@@ -5,7 +5,7 @@ import { withQuotaTransaction } from '../../../commerce/index.js';
 import { listingSelect } from '../../../listings/listing.dto.js';
 import { visible } from '../../../listings/repositories/listing.repository.js';
 import { listingHash } from '../services/listings/listing-source.service.js';
-import { SEARCH_LIMITS } from '../../ai.config.js';
+import { RAG_CONFIG } from '../rag.config.js';
 import { provinceCodeOf } from '../services/listings/listing-area.service.js';
 import { conditionsFor, type ConditionFilter } from '../services/listings/listing-condition.service.js';
 
@@ -24,7 +24,7 @@ export const filters = (input: ListingSearchInput): Prisma.ListingWhereInput => 
   };
 };
 export const findPublicListing = (id: string) => prisma.listing.findFirst({ where: { id, ...visible }, select: listingSelect });
-export const browse = (input: ListingSearchInput) => prisma.listing.findMany({ where: filters(input), select: listingSelect, orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }], take: SEARCH_LIMITS.candidates });
+export const browse = (input: ListingSearchInput) => prisma.listing.findMany({ where: filters(input), select: listingSelect, orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }], take: RAG_CONFIG.search.candidates });
 export const findCurrentCandidates = (pointIds: string[], model: string, collection: string, input: ListingSearchInput) =>
   prisma.aiListingIndex.findMany({ where: { pointId: { in: pointIds }, model, collection, listing: filters(input) }, include: { listing: { select: listingSelect } } });
 

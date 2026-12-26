@@ -10,7 +10,7 @@ export const CONDITION_FILTERS = [...Object.values(ListingCondition), 'USED'] as
 export type ConditionFilter = (typeof CONDITION_FILTERS)[number];
 
 /**
- * Nhận mã chat-extract.md trả về. Chữ tự do (hội thoại cũ, Gemini trả sai) thì undefined:
+ * Nhận mã tình trạng từ bộ lọc tìm kiếm. Chữ tự do (hội thoại cũ, Gemini trả sai) thì undefined:
  * khi đó tình trạng chỉ dùng để xếp hạng.
  */
 export function conditionFilterOf(condition?: string | null): ConditionFilter | undefined {

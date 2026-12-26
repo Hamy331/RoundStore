@@ -1,7 +1,7 @@
 import { toListingDto, type ListingRecord } from '../../../../listings/listing.dto.js';
 import type { VectorStore } from '../../rag.type.js';
 import type { AiProvider } from '../../../shared/ai.type.js';
-import { SEARCH_LIMITS } from '../../../ai.config.js';
+import { RAG_CONFIG } from '../../rag.config.js';
 import { listingVectorStore } from '../../repositories/listing-vector.repository.js';
 import * as repository from '../../repositories/listing-index.repository.js';
 import type { ListingSearchInput } from '../../repositories/listing-index.repository.js';
@@ -10,6 +10,7 @@ import { categoryMetadata } from '../../repositories/category.repository.js';
 import { findSubcategory } from '../../../../catalog/category-tree.js';
 
 export type FoundListing = ReturnType<typeof toListingDto> & { match: 'exact' | 'related' };
+const { search, ranking } = RAG_CONFIG;
 
 /**
  * Tìm tin cho trợ lý: Qdrant (theo nghĩa + theo chữ) rồi kiểm lại bằng SQL (còn hiển thị, đúng giá, đúng danh mục / danh mục con).
@@ -24,7 +25,7 @@ export async function searchListings(input: ListingSearchInput, provider: AiProv
   // 2. Gemini tạo vector từ tên món và nhu cầu. Qdrant nhận thêm input.q riêng để tìm theo từ khóa.
   const vector = await provider.embed([input.q, input.context].filter(Boolean).join(' — '), signal);
   const found: ListingRecord[] = [];
-  for (let offset = 0; offset < SEARCH_LIMITS.candidates; offset += SEARCH_LIMITS.pageSize) {
+  for (let offset = 0; offset < search.candidates; offset += search.pageSize) {
     const hits = await store.search(vector, provider.embeddingModel, offset, signal, input.q, {
       minPrice: input.minPrice ? Number(input.minPrice) : undefined,
       maxPrice: input.maxPrice ? Number(input.maxPrice) : undefined,
@@ -38,7 +39,7 @@ export async function searchListings(input: ListingSearchInput, provider: AiProv
       if (row && listingHash(row.listing) === row.sourceHash && matchesListingBrand(row.listing, input.brand)) found.push(row.listing);
     }
     // 4. Đủ tin khớp tên thì dừng. Nếu chưa đủ, đọc tiếp để tìm các tin đúng ở thứ hạng thấp hơn.
-    if (found.filter((row) => grade(row) === 2).length >= SEARCH_LIMITS.results || hits.length < SEARCH_LIMITS.pageSize) break;
+    if (found.filter((row) => grade(row) === 2).length >= ranking.topK || hits.length < search.pageSize) break;
   }
   return rank(found, grade, sameType);
 }
@@ -64,7 +65,7 @@ async function grader(input: ListingSearchInput) {
 function rank(rows: ListingRecord[], grade: (row: ListingRecord) => number, sameType: boolean): FoundListing[] {
   const graded = rows.map((row) => ({ row, grade: grade(row) })).filter((item) => item.grade > 0 || sameType);
   const exact = graded.filter((item) => item.grade === 2), related = graded.filter((item) => item.grade < 2);
-  return [...exact, ...related].slice(0, SEARCH_LIMITS.results)
+  return [...exact, ...related].slice(0, ranking.topK)
     .map(({ row, grade }) => ({ ...toListingDto(row), match: grade === 2 ? 'exact' as const : 'related' as const }));
 }
 
