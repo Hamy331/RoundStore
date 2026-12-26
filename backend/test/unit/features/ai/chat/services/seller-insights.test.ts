@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prisma } from '../../../../../../src/lib/prisma.js';
-import { ToolSession, validateTool } from '../../../../../../src/features/ai/chat/services/chat-tools.js';
-import { evidenceFallback, missingEvidence } from '../../../../../../src/features/ai/chat/services/reply-guard.js';
-import { emptyState, readState, rememberTool } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
+import { ToolSession, validateTool } from '../../../../../../src/features/ai/chat/services/tools/chat-tools.js';
+import { evidenceFallback, missingEvidence } from '../../../../../../src/features/ai/chat/services/guards/reply-guard.js';
+import { emptyState, readState, rememberTool } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
 
 test('analytics is recorded after tool execution and retains prior shopping filters', () => {
   const state = emptyState();

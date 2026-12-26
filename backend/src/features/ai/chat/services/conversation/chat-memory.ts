@@ -1,5 +1,5 @@
-import type { Content } from '../../shared/ai.type.js';
-import { MAX_TOP_K, RAG_CONFIG } from '../../rag/rag.config.js';
+import type { Content } from '../../../shared/ai.type.js';
+import { MAX_TOP_K, RAG_CONFIG } from '../../../rag/rag.config.js';
 import { z } from 'zod';
 
 // Giữ tương thích với các hội thoại v1 đã lưu.

@@ -1,19 +1,20 @@
-import { AppError } from '../../../../common/errors/app-error.js';
-import type { AssistantEvent, AssistantReply } from '../chat.type.js';
-import type { AiProvider, Content, Declaration, ListingCard, Part } from '../../shared/ai.type.js';
-import { redact, redactValue } from '../../../../common/security/redaction.js';
-import { containsInstruction } from '../../shared/ai-guard.js';
-import { localDecision, redirectDecision } from './input-guard.js';
+import { AppError } from '../../../../../common/errors/app-error.js';
+import type { AssistantEvent, AssistantReply } from '../../chat.type.js';
+import type { AiProvider, Content, Declaration, ListingCard, Part } from '../../../shared/ai.type.js';
+import { redact, redactValue } from '../../../../../common/security/redaction.js';
+import { containsInstruction } from '../../../shared/ai-guard.js';
+import { localDecision, redirectDecision } from '../guards/input-guard.js';
 import { emptyState, rememberTool, type ConversationState } from './chat-memory.js';
-import { prepareSearch, searchReply, type Catalog } from './shopping.service.js';
-import { NO_EVIDENCE, guardedAnswer, readRedirect, type Evidence } from './reply-guard.js';
-import { detailsArgs } from '../chat.validator.js';
-import { validateTool } from './chat-tools.js';
-import { fallbackSearch, KEYWORD_SEARCH_NOTICE, foundListingCount, foundListingsReply, isProviderRateLimit } from './rate-limit-fallback.js';
+import { prepareSearch, searchReply, type Catalog } from '../tools/shopping.service.js';
+import { NO_EVIDENCE, guardedAnswer, readRedirect, type Evidence } from '../guards/reply-guard.js';
+import { detailsArgs } from '../../chat.validator.js';
+import { validateTool } from '../tools/chat-tools.js';
+import { fallbackSearch, KEYWORD_SEARCH_NOTICE, foundListingCount, foundListingsReply, isProviderRateLimit } from '../response/rate-limit-fallback.js';
 
 export async function runConversation(input: ConversationInput): Promise<ConversationResult> {
   const { provider, declarations, signal, emit } = input;
   signal.throwIfAborted();
+  // Che câu hỏi trước khi kiểm tra đầu vào, tìm kiếm hoặc gửi cho Gemini.
   const message = redact(input.message);
   const previous = input.previous ?? emptyState();
   const state = structuredClone(previous);
@@ -37,7 +38,7 @@ export async function runConversation(input: ConversationInput): Promise<Convers
     question.parts.unshift({ text: 'Dữ liệu ngữ cảnh (JSON): ' + metadata });
   }
   const evidence: Evidence[] = [];
-  const context: ToolContext = { ...input, state, catalog, evidence };
+  const context: ToolContext = { declarations, execute: input.execute, signal, emit, state, catalog, evidence };
   let callCount = 0;
   let forceTool = false;
   for (let round = 0; round < 4; round++) {

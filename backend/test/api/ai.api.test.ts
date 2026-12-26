@@ -7,9 +7,9 @@ import { PASSWORD, resetDatabase, seedFixtures } from './support/database.js';
 import { ApiClient } from './support/api-client.js';
 import { prisma } from '../../src/lib/prisma.js';
 import { AppError } from '../../src/common/errors/app-error.js';
-import { SCOPES } from '../../src/features/ai/chat/services/input-guard.js';
+import { SCOPES } from '../../src/features/ai/chat/services/guards/input-guard.js';
 import { send } from '../../src/features/ai/chat/services/chat.service.js';
-import { ToolSession } from '../../src/features/ai/chat/services/chat-tools.js';
+import { ToolSession } from '../../src/features/ai/chat/services/tools/chat-tools.js';
 import * as conversations from '../../src/features/ai/chat/repositories/chat.repository.js';
 import { indexDocument, retrieve } from '../../src/features/ai/rag/services/rag.service.js';
 import type { AiProvider, Content } from '../../src/features/ai/shared/ai.type.js';
@@ -90,6 +90,29 @@ test('a shopping request is redacted before tool selection, persistence and repl
   assert.equal(provider.inputs.length, 1);
   assert.equal(provider.inputs[0].at(-1)?.parts.at(-1)?.text, saved.input);
   assert.doesNotMatch(JSON.stringify(provider.inputs), /buyer@example\.com/);
+});
+
+test('the saved turn and returned reply are masked, including replay of legacy data', async () => {
+  const id = randomUUID(), requestId = randomUUID();
+  const input = 'Tìm bàn cho person@example.com';
+  const { lease } = await conversations.begin('user-buyer', id, requestId, input);
+  const reply = await conversations.finish(id, lease!, requestId, input,
+    { text: 'Liên hệ 0901234567', listings: [], sources: [] },
+    [{ role: 'user', parts: [{ text: input }] }],
+    { version: 1, intent: 'shopping', slots: { query: 'person@example.com' }, pending: null, results: [], selected: [], unclearCount: 0 });
+  const saved = await prisma.aiTurn.findFirstOrThrow({ where: { conversationId: id } });
+  const conversation = await conversations.owned('user-buyer', id);
+  assert.equal(reply.text, 'Liên hệ [PHONE]');
+  assert.deepEqual(saved.response, reply);
+  assert.doesNotMatch(JSON.stringify({ saved, conversation }), /person@example\.com|0901234567/);
+
+  // Mô phỏng bản ghi có từ trước khi che thông tin.
+  await prisma.aiTurn.update({ where: { id: saved.id }, data: { response: {
+    text: 'person@example.com', listings: [], sources: [],
+  } } });
+  const cached = await conversations.begin('user-buyer', id, requestId, input);
+  assert.equal(cached.cached?.text, '[EMAIL]');
+  await assert.rejects(conversations.begin('user-buyer', id, requestId, 'Tìm ghế'), { code: 'AI_REQUEST_CHANGED' });
 });
 
 test('SSE replay returns only the committed answer and retains ownership and authentication guards', async () => {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GeminiProvider } from '../../../../../../src/features/ai/shared/gemini.provider.js';
-import { runConversation } from '../../../../../../src/features/ai/chat/services/chat-conversation.js';
-import { declarations } from '../../../../../../src/features/ai/chat/services/chat-tools.js';
+import { runConversation } from '../../../../../../src/features/ai/chat/services/conversation/chat-conversation.js';
+import { declarations } from '../../../../../../src/features/ai/chat/services/tools/chat-tools.js';
 import type { AssistantEvent } from '../../../../../../src/features/ai/chat/chat.type.js';
 
 const signal = () => AbortSignal.timeout(5000);

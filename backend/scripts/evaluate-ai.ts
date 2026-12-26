@@ -3,9 +3,9 @@ import 'dotenv/config';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AppError } from '../src/common/errors/app-error.js';
 import { configuredProvider } from '../src/features/ai/shared/gemini.provider.js';
-import { declarations, validateTool } from '../src/features/ai/chat/services/chat-tools.js';
-import { runConversation } from '../src/features/ai/chat/services/chat-conversation.js';
-import type { ConversationState } from '../src/features/ai/chat/services/chat-memory.js';
+import { declarations, validateTool } from '../src/features/ai/chat/services/tools/chat-tools.js';
+import { runConversation } from '../src/features/ai/chat/services/conversation/chat-conversation.js';
+import type { ConversationState } from '../src/features/ai/chat/services/conversation/chat-memory.js';
 import type { Content } from '../src/features/ai/shared/ai.type.js';
 
 if (process.env.AI_LIVE_EVAL !== 'true') throw new Error('Set AI_LIVE_EVAL=true to run paid Gemini evaluation with fixture data.');

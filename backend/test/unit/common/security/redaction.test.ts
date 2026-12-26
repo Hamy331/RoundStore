@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { apiLogger } from '../../../../src/middlewares/logger.middleware.js';
-import { redact } from '../../../../src/common/security/redaction.js';
+import { redact, redactValue } from '../../../../src/common/security/redaction.js';
 import { errorHandler } from '../../../../src/middlewares/error.middleware.js';
 
 test('request logs omit query secrets and redact private details in errors', t => {
@@ -24,6 +24,25 @@ test('secrets are masked however the sentence is written; ordinary sentences sta
   }
   for (const text of ['Mật khẩu là gì?', 'mã OTP là gì', 'RoundStore không bao giờ hỏi mã OTP, mật khẩu hay gửi link thanh toán qua chat.', 'Giữ bí mật mật khẩu.', 'Có 15 phút để thanh toán',
     'Quên mật khẩu thì làm sao?', 'Số tài khoản ngân hàng của người khác', 'Laptop là hàng cũ, giá 5.000.000 đ']) assert.equal(redact(text), text);
+});
+
+test('nested fields, payment secrets and Cloudinary credentials are masked without changing the input', t => {
+  const { VNPAY_HASH_SECRET, CLOUDINARY_URL } = process.env;
+  t.after(() => {
+    if (VNPAY_HASH_SECRET === undefined) delete process.env.VNPAY_HASH_SECRET;
+    else process.env.VNPAY_HASH_SECRET = VNPAY_HASH_SECRET;
+    if (CLOUDINARY_URL === undefined) delete process.env.CLOUDINARY_URL;
+    else process.env.CLOUDINARY_URL = CLOUDINARY_URL;
+  });
+  process.env.VNPAY_HASH_SECRET = 'payment-test-key';
+  process.env.CLOUDINARY_URL = 'cloudinary://test:media-test-secret@demo';
+  const data = { rows: [{ otp: 123456, text: 'payment-test-key media-test-secret' }, { text: process.env.CLOUDINARY_URL }] };
+  assert.deepEqual(redactValue(data), { rows: [
+    { otp: '[REDACTED]', text: '[REDACTED] [REDACTED]' }, { text: '[REDACTED]' },
+  ] });
+  assert.equal(data.rows[0].otp, 123456);
+  process.env.VNPAY_HASH_SECRET = 'updated-test-key';
+  assert.deepEqual(redactValue(['updated-test-key']), ['[REDACTED]']);
 });
 
 test('unhandled errors never dump request bodies, exception messages or causes', t => {

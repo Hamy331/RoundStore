@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { emptyState, readState } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
-import { localDecision, SCOPES } from '../../../../../../src/features/ai/chat/services/input-guard.js';
+import { emptyState, readState } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
+import { localDecision, SCOPES } from '../../../../../../src/features/ai/chat/services/guards/input-guard.js';
 import type { AiProvider, Content } from '../../../../../../src/features/ai/shared/ai.type.js';
-import { runConversation } from '../../../../../../src/features/ai/chat/services/chat-conversation.js';
-import { declarations } from '../../../../../../src/features/ai/chat/services/chat-tools.js';
+import { runConversation } from '../../../../../../src/features/ai/chat/services/conversation/chat-conversation.js';
+import { declarations } from '../../../../../../src/features/ai/chat/services/tools/chat-tools.js';
 
 test('Vietnamese conversation requests get a local answer and preserve the shopping context', () => {
   const state = { ...emptyState(), slots: { query: 'laptop' } };

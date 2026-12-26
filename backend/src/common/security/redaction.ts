@@ -1,5 +1,8 @@
-/** Khoá cổng thanh toán VNPAY: không bao giờ để lọt vào log */
-const PAYMENT_SECRETS = ['VNPAY_HASH_SECRET'];
+const SECRET_NAMES = [
+  'GEMINI_API_KEY', 'GEMINI_API_KEY_BACKUP', 'JWT_SECRET', 'JWT_REFRESH_SECRET',
+  'DATABASE_URL', 'DIRECT_URL', 'VNPAY_HASH_SECRET', 'CLOUDINARY_URL',
+];
+const PRIVATE_FIELD = /^(password|secret|token|api[_-]?key|api[_-]?secret|access[_-]?token|refresh[_-]?token|authorization|otp|cccd|cmnd)$/i;
 
 // \b không hiểu chữ có dấu: “là” đứng cạnh khoảng trắng vẫn không khớp \blà\b. Vì vậy tự xét ranh giới chữ.
 const START = '(?<![\\p{L}\\p{N}_])', END = '(?![\\p{L}\\p{N}_])';
@@ -10,22 +13,16 @@ const SPOKEN_SECRET = new RegExp(`(${START}(?:password|mật khẩu|mat khau|api
   + `(?:\\s+(?:của|cua)\\s+(?:tôi|toi|mình|minh|tui|em|anh|chị|chi))?\\s+(?:is|là|la)\\s+["']?)`
   + `(?!(?:gì|gi|sao|nào|nao|bao|một|mot|thế|the|không|khong|bí mật|bi mat|thông tin|thong tin|dữ liệu|du lieu)${END})[^\\s"',;]+`, 'giu');
 
-/** Best-effort redaction before persistence, provider calls and application logs. */
-export function redact(text: string): string {
+// Đọc một lần cho cả đối tượng, kể cả khi có nhiều thẻ tin và đoạn lịch sử.
+function configuredSecrets() {
+  const secrets = SECRET_NAMES.map(name => process.env[name]);
+  secrets.push(process.env.CLOUDINARY_URL?.match(/^cloudinary:\/\/[^:]+:([^@]+)@/)?.[1]);
+  return secrets.filter((s): s is string => !!s && s.length >= 8);
+}
+
+function maskText(text: string, secrets: string[]) {
   let safe = text.normalize('NFC');
-  for (const name of ['GEMINI_API_KEY', 'GEMINI_API_KEY_BACKUP', 'JWT_SECRET', 'JWT_REFRESH_SECRET', 'DATABASE_URL', 'DIRECT_URL']) {
-    const secret = process.env[name];
-    if (secret && secret.length >= 8) safe = safe.split(secret).join('[REDACTED]');
-  }
-  for (const name of PAYMENT_SECRETS) {
-    const secret = process.env[name];
-    if (secret && secret.length >= 8) safe = safe.split(secret).join('[REDACTED]');
-  }
-  // Cloudinary: cả CLOUDINARY_URL lẫn riêng phần api_secret trong đó
-  const cloudinaryUrl = process.env.CLOUDINARY_URL;
-  for (const secret of [cloudinaryUrl, cloudinaryUrl?.match(/^cloudinary:\/\/[^:]+:([^@]+)@/)?.[1]]) {
-    if (secret && secret.length >= 8) safe = safe.split(secret).join('[REDACTED]');
-  }
+  for (const secret of secrets) safe = safe.replaceAll(secret, '[REDACTED]');
   return safe
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED]')
@@ -37,10 +34,18 @@ export function redact(text: string): string {
     .replace(/(?<![\p{L}\p{N}_-])(?:\+84|0)[ .-]?[35789](?:[ .-]?\d){8}(?![\p{L}\p{N}_-])/gu, '[PHONE]');
 }
 
+export function redact(text: string): string {
+  return maskText(text, configuredSecrets());
+}
+
 export function redactValue<T>(value: T): T {
-  if (typeof value === 'string') return redact(value) as T;
-  if (Array.isArray(value)) return value.map(redactValue) as T;
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k,
-    /^(password|secret|token|api[_-]?key|api[_-]?secret|access[_-]?token|refresh[_-]?token|authorization|otp|cccd|cmnd)$/i.test(k) ? '[REDACTED]' : redactValue(v)])) as T;
-  return value;
+  const secrets = configuredSecrets();
+  function visit(item: unknown): unknown {
+    if (typeof item === 'string') return maskText(item, secrets);
+    if (Array.isArray(item)) return item.map(visit);
+    if (!item || typeof item !== 'object') return item;
+    return Object.fromEntries(Object.entries(item).map(([key, field]) =>
+      [key, PRIVATE_FIELD.test(key) ? '[REDACTED]' : visit(field)]));
+  }
+  return visit(value) as T;
 }

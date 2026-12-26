@@ -6,7 +6,7 @@ import { withQuotaTransaction } from '../../../commerce/index.js';
 import type { AssistantReply } from '../chat.type.js';
 import type { Content } from '../../shared/ai.type.js';
 import { redact, redactValue } from '../../../../common/security/redaction.js';
-import type { ConversationState } from '../services/chat-memory.js';
+import type { ConversationState } from '../services/conversation/chat-memory.js';
 
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const missing = () => new AppError(404, 'AI_CONVERSATION_NOT_FOUND', 'Không tìm thấy cuộc trò chuyện.');
@@ -18,8 +18,7 @@ export async function owned(userId: string, id: string) {
 }
 
 /** Service gọi begin() trước khi xử lý AI. Mọi truy vấn dưới đây dùng chung transaction. */
-export async function begin(userId: string, id: string, requestId: string, input: string) {
-  const message = redact(input);
+export async function begin(userId: string, id: string, requestId: string, message: string) {
   return withQuotaTransaction(async (tx) => {
     const now = new Date();
 
@@ -60,10 +59,11 @@ async function findPreviousRequest(
     where: { conversationId_requestId: { conversationId, requestId } },
   });
   if (!previous) return null;
-  if (previous.input !== message) {
+  // Chỉ khi phát lại mới cần đối chiếu với câu hỏi đã che lúc lưu.
+  if (previous.input !== redact(message)) {
     throw new AppError(409, 'AI_REQUEST_CHANGED', 'Mã yêu cầu đã được dùng cho nội dung khác.');
   }
-  return previous.response as unknown as AssistantReply;
+  return redactValue(previous.response) as unknown as AssistantReply;
 }
 
 function checkConversationBusy(busyUntil: Date | null, now: Date) {
@@ -115,14 +115,12 @@ export async function finish(
   id: string, lease: string, requestId: string, input: string,
   response: AssistantReply, contents: Content[], state?: ConversationState,
 ) {
-  input = redact(input);
-  response = redactValue(response);
-  contents = redactValue(contents);
+  const safe = redactValue({ input, response, contents, state });
   return prisma.$transaction(async (tx) => {
     // Chỉ lượt còn giữ đúng lease mới được cập nhật ngữ cảnh và mở khóa.
     const changed = await tx.aiConversation.updateMany({
       where: { id, lease, busyUntil: { gt: new Date() } },
-      data: { lease: null, busyUntil: null, ...(state ? { state: json(redactValue(state)) } : {}) },
+      data: { lease: null, busyUntil: null, ...(safe.state ? { state: json(safe.state) } : {}) },
     });
     if (!changed.count) {
       throw new AppError(409, 'AI_LEASE_EXPIRED', 'Yêu cầu đã hết thời gian xử lý. Vui lòng thử lại.');
@@ -130,9 +128,9 @@ export async function finish(
 
     // Nếu ghi AiTurn thất bại, database cũng hoàn tác thay đổi ngữ cảnh ở trên.
     await tx.aiTurn.create({
-      data: { conversationId: id, requestId, input, response: json(response), contents: json(contents) },
+      data: { conversationId: id, requestId, input: safe.input, response: json(safe.response), contents: json(safe.contents) },
     });
-    return response;
+    return safe.response;
   });
 }
 

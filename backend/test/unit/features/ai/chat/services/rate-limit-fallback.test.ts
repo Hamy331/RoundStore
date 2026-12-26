@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AppError } from '../../../../../../src/common/errors/app-error.js';
 import type { AiProvider, Content } from '../../../../../../src/features/ai/shared/ai.type.js';
-import { emptyState } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
-import { fallbackSearch } from '../../../../../../src/features/ai/chat/services/rate-limit-fallback.js';
-import { runConversation } from '../../../../../../src/features/ai/chat/services/chat-conversation.js';
-import { declarations } from '../../../../../../src/features/ai/chat/services/chat-tools.js';
+import { emptyState } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
+import { fallbackSearch } from '../../../../../../src/features/ai/chat/services/response/rate-limit-fallback.js';
+import { runConversation } from '../../../../../../src/features/ai/chat/services/conversation/chat-conversation.js';
+import { declarations } from '../../../../../../src/features/ai/chat/services/tools/chat-tools.js';
 
 const rateLimit = () => new AppError(503, 'AI_PROVIDER_RATE_LIMIT', 'Gemini đã chạm hạn mức. Vui lòng đợi một lúc rồi thử lại.');
 const signal = () => AbortSignal.timeout(5000);

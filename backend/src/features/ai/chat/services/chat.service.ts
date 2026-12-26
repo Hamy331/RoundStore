@@ -3,14 +3,13 @@ import type { AssistantEvent, AssistantReply } from '../chat.type.js';
 import type { AiProvider } from '../../shared/ai.type.js';
 import * as repository from '../repositories/chat.repository.js';
 import { configuredProvider } from '../../shared/gemini.provider.js';
-import { runConversation } from './chat-conversation.js';
-import { declarations, ToolSession } from './chat-tools.js';
-import { citeSources } from './citations.js';
-import { redact, redactValue } from '../../../../common/security/redaction.js';
-import { KEYWORD_SEARCH_NOTICE } from './rate-limit-fallback.js';
-import { prepareHistory, readState } from './chat-memory.js';
+import { runConversation } from './conversation/chat-conversation.js';
+import { declarations, ToolSession } from './tools/chat-tools.js';
+import { citeSources } from './response/citations.js';
+import { KEYWORD_SEARCH_NOTICE } from './response/rate-limit-fallback.js';
+import { prepareHistory, readState } from './conversation/chat-memory.js';
 import { activeCategories } from '../../rag/repositories/category.repository.js';
-import { searchReply } from './shopping.service.js';
+import { searchReply } from './tools/shopping.service.js';
 
 /** Controller truyền vào một câu hỏi cùng thông tin xác thực và kết nối SSE. */
 export type SendMessageInput = {
@@ -58,9 +57,9 @@ export async function send(input: SendMessageInput): Promise<AssistantReply> {
       reply.text = (KEYWORD_SEARCH_NOTICE + '\n' + reply.text).slice(0, 8000);
     }
 
-    // 5. Lưu nguyên tử câu trả lời, lịch sử gọi hàm và bộ nhớ. SSE giữ nguyên dạng cũ.
+    // 5. finish() che dữ liệu nhạy cảm rồi lưu và trả cùng một bản cho SSE.
     signal.throwIfAborted();
-    return await repository.finish(conversationId, lease, requestId, message, redactValue(reply), result.contents, result.state);
+    return await repository.finish(conversationId, lease, requestId, message, reply, result.contents, result.state);
   } catch (error) {
     // Lỗi khi xử lý hoặc ghi dữ liệu đều phải giải phóng đúng lượt này.
     return handleConversationError(prepared.conversationId, prepared.lease, error);
@@ -68,14 +67,12 @@ export async function send(input: SendMessageInput): Promise<AssistantReply> {
 }
 
 async function prepareConversation(input: SendMessageInput) {
-  const { userId, conversationId, requestId, emit } = input;
-  // Che dữ liệu nhạy cảm trước khi dùng câu hỏi cho cả database và Gemini.
-  const message = redact(input.message);
+  const { userId, conversationId, requestId, message, emit } = input;
   // Kiểm tra cấu hình trước khi tính lượt. Chưa gửi câu hỏi cho Gemini ở đây.
   const provider = input.provider ?? configuredProvider();
 
   const started = await repository.begin(userId, conversationId, requestId, message);
-  if (started.cached) return { cached: redactValue(started.cached) };
+  if (started.cached) return { cached: started.cached };
 
   // Lượt mới có mã giữ quyền xử lý (lease) và ngữ cảnh đã lưu.
   return { ...started, userId, conversationId, requestId, message, provider, emit };

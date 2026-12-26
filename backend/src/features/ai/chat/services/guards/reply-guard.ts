@@ -1,8 +1,8 @@
-import { redact, redactValue } from '../../../../common/security/redaction.js';
-import { detailsReply } from './shopping.service.js';
-import type { AiProvider } from '../../shared/ai.type.js';
-import { foldVietnamese as normalize } from '../../../../common/text/vietnamese.js';
-import { citedIds, READ_POLICY, withoutCitations } from './citations.js';
+import { redact } from '../../../../../common/security/redaction.js';
+import { detailsReply } from '../tools/shopping.service.js';
+import type { AiProvider } from '../../../shared/ai.type.js';
+import { foldVietnamese as normalize } from '../../../../../common/text/vietnamese.js';
+import { citedIds, READ_POLICY, withoutCitations } from '../response/citations.js';
 
 export const NO_EVIDENCE = 'Mình chưa có đủ dữ liệu đã kiểm chứng để trả lời. Bạn thử nói rõ sản phẩm hoặc nội dung RoundStore cần tìm nhé.';
 
@@ -173,7 +173,8 @@ export async function guardedAnswer(provider: AiProvider, message: string, candi
   let reason: 'not_supported' | 'verify_failed' = 'not_supported';
   try {
     const verificationSignal = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-    const verdict = await provider.verifyGrounding?.({ question: redact(message), answer: safe, evidence: redactValue(evidence) }, verificationSignal);
+    // runConversation đã che câu hỏi và kết quả tool. GeminiProvider kiểm tra lần cuối khi gửi.
+    const verdict = await provider.verifyGrounding?.({ question: message, answer: safe, evidence }, verificationSignal);
     if (verdict === true) return safe;
     const kept = Array.isArray(verdict) && fromKnowledge ? keepLines(safe, (_, number) => !verdict.includes(number)) : undefined;
     if (kept) return kept;

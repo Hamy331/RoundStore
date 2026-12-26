@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { provinceCodeOf, provinceNameOf } from '../../../../../../../src/features/ai/rag/services/listings/listing-area.service.js';
-import { prepareSearch } from '../../../../../../../src/features/ai/chat/services/shopping.service.js';
-import { emptyState } from '../../../../../../../src/features/ai/chat/services/chat-memory.js';
-import { searchReply } from '../../../../../../../src/features/ai/chat/services/shopping.service.js';
+import { prepareSearch } from '../../../../../../../src/features/ai/chat/services/tools/shopping.service.js';
+import { emptyState } from '../../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
+import { searchReply } from '../../../../../../../src/features/ai/chat/services/tools/shopping.service.js';
 
 test('area text resolves to one province code; unknown or mixed areas stay unfiltered', () => {
   for (const area of ['Ho Chi Minh City', 'TP.HCM', 'tp hcm', 'Sài Gòn', 'Thành phố Hồ Chí Minh', 'HCMC']) assert.equal(provinceCodeOf(area), '79', area);

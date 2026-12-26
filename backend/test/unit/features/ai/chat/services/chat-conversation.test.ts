@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AppError } from '../../../../../../src/common/errors/app-error.js';
 import type { AiProvider, Content } from '../../../../../../src/features/ai/shared/ai.type.js';
-import { boundedHistory, prepareHistory } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
-import { runConversation } from '../../../../../../src/features/ai/chat/services/chat-conversation.js';
-import { declarations, validateTool } from '../../../../../../src/features/ai/chat/services/chat-tools.js';
+import { boundedHistory, prepareHistory } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
+import { runConversation } from '../../../../../../src/features/ai/chat/services/conversation/chat-conversation.js';
+import { declarations, validateTool } from '../../../../../../src/features/ai/chat/services/tools/chat-tools.js';
 import { GeminiProvider } from '../../../../../../src/features/ai/shared/gemini.provider.js';
 
 const signal = () => AbortSignal.timeout(5000);

@@ -1,23 +1,23 @@
 import { z } from 'zod';
-import { AppError } from '../../../../common/errors/app-error.js';
-import { parse } from '../../../../common/validation/schemas.js';
-import { keywordListings, retrieve, searchListings, type FoundListing } from '../../rag/services/rag.service.js';
-import { RAG_CONFIG } from '../../rag/rag.config.js';
-import { isProviderRateLimit } from './rate-limit-fallback.js';
-import { findVisible } from '../../../listings/repositories/listing.repository.js';
-import { toListingDto } from '../../../listings/listing.dto.js';
-import { getMyStore } from '../../../commerce/services/store.service.js';
-import { detailsArgs, knowledgeArgs, noArgs, searchArgs, searchToolArgs } from '../chat.validator.js';
-import type { AssistantReply } from '../chat.type.js';
-import type { AiProvider, Declaration, ListingCard, Source } from '../../shared/ai.type.js';
-import { redactValue } from '../../../../common/security/redaction.js';
-import { containsInstruction } from '../../shared/ai-guard.js';
-import { getInsights } from '../../../listings/services/insights.service.js';
-import { postingQuota } from '../../../listings/services/posting-quota.service.js';
-import { prisma } from '../../../../lib/prisma.js';
-import { assertProfessional, professionalOf } from '../../../commerce/services/professional.service.js';
-import { categoryMetadata } from '../../rag/repositories/category.repository.js';
-import { attributeLines, toCard } from '../../rag/services/listings/listing-card.service.js';
+import { AppError } from '../../../../../common/errors/app-error.js';
+import { parse } from '../../../../../common/validation/schemas.js';
+import { keywordListings, retrieve, searchListings, type FoundListing } from '../../../rag/services/rag.service.js';
+import { RAG_CONFIG } from '../../../rag/rag.config.js';
+import { isProviderRateLimit } from '../response/rate-limit-fallback.js';
+import { findVisible } from '../../../../listings/repositories/listing.repository.js';
+import { toListingDto } from '../../../../listings/listing.dto.js';
+import { getMyStore } from '../../../../commerce/services/store.service.js';
+import { detailsArgs, knowledgeArgs, noArgs, searchArgs, searchToolArgs } from '../../chat.validator.js';
+import type { AssistantReply } from '../../chat.type.js';
+import type { AiProvider, Declaration, ListingCard, Source } from '../../../shared/ai.type.js';
+import { redactValue } from '../../../../../common/security/redaction.js';
+import { containsInstruction } from '../../../shared/ai-guard.js';
+import { getInsights } from '../../../../listings/services/insights.service.js';
+import { postingQuota } from '../../../../listings/services/posting-quota.service.js';
+import { prisma } from '../../../../../lib/prisma.js';
+import { assertProfessional, professionalOf } from '../../../../commerce/services/professional.service.js';
+import { categoryMetadata } from '../../../rag/repositories/category.repository.js';
+import { attributeLines, toCard } from '../../../rag/services/listings/listing-card.service.js';
 
 const definitions = [
   { name: 'search_listings', description: 'Search available listings by product or model (q), preferences (context), brand, categoryId, subcategoryId, area, condition and VND price filters. Set refine to reuse the previous search, clear to remove filters.', schema: searchToolArgs },

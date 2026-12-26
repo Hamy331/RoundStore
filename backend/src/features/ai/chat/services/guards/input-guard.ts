@@ -1,6 +1,6 @@
-import type { AssistantReply } from '../chat.type.js';
-import { foldVietnamese as normalize } from '../../../../common/text/vietnamese.js';
-import { emptyState, type ConversationState } from './chat-memory.js';
+import type { AssistantReply } from '../../chat.type.js';
+import { foldVietnamese as normalize } from '../../../../../common/text/vietnamese.js';
+import { emptyState, type ConversationState } from '../conversation/chat-memory.js';
 
 function reply(state: ConversationState, text: string, suggestions?: string[]) {
   const reply: AssistantReply = { text, listings: [], sources: [], ...(suggestions ? { suggestions } : {}) };

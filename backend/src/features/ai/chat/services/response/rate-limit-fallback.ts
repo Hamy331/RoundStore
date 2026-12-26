@@ -1,9 +1,9 @@
-import { foldVietnamese as normalize } from '../../../../common/text/vietnamese.js';
-import { coreTerms } from '../../rag/services/listings/listing-source.service.js';
-import type { ConversationState } from './chat-memory.js';
-import { searchArgs } from '../chat.validator.js';
-import { AppError } from '../../../../common/errors/app-error.js';
-import type { Evidence } from './reply-guard.js';
+import { foldVietnamese as normalize } from '../../../../../common/text/vietnamese.js';
+import { coreTerms } from '../../../rag/services/listings/listing-source.service.js';
+import type { ConversationState } from '../conversation/chat-memory.js';
+import { searchArgs } from '../../chat.validator.js';
+import { AppError } from '../../../../../common/errors/app-error.js';
+import type { Evidence } from '../guards/reply-guard.js';
 
 /** Gemini trả 429 (hết hạn mức gọi); gemini.provider đổi thành AppError mã này */
 export const isProviderRateLimit = (error: unknown) => error instanceof AppError && error.code === 'AI_PROVIDER_RATE_LIMIT';

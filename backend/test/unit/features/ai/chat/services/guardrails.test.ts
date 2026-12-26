@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { redact, redactValue } from '../../../../../../src/common/security/redaction.js';
-import { inputReply, localDecision, CLARIFY, HELLOS, PRIVATE, SCOPES } from '../../../../../../src/features/ai/chat/services/input-guard.js';
-import { emptyState } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
-import { READ_POLICY } from '../../../../../../src/features/ai/chat/services/citations.js';
-import { NO_EVIDENCE, referencesMatch, guardedAnswer, type Evidence } from '../../../../../../src/features/ai/chat/services/reply-guard.js';
-import { runConversation } from '../../../../../../src/features/ai/chat/services/chat-conversation.js';
-import { declarations } from '../../../../../../src/features/ai/chat/services/chat-tools.js';
+import { inputReply, localDecision, CLARIFY, HELLOS, PRIVATE, SCOPES } from '../../../../../../src/features/ai/chat/services/guards/input-guard.js';
+import { emptyState } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
+import { READ_POLICY } from '../../../../../../src/features/ai/chat/services/response/citations.js';
+import { NO_EVIDENCE, referencesMatch, guardedAnswer, type Evidence } from '../../../../../../src/features/ai/chat/services/guards/reply-guard.js';
+import { runConversation } from '../../../../../../src/features/ai/chat/services/conversation/chat-conversation.js';
+import { declarations } from '../../../../../../src/features/ai/chat/services/tools/chat-tools.js';
 import { GeminiProvider } from '../../../../../../src/features/ai/shared/gemini.provider.js';
 import type { AiProvider, Content } from '../../../../../../src/features/ai/shared/ai.type.js';
 
@@ -242,11 +242,15 @@ test('tool schema rejects model-supplied userId before execution', async () => {
 test('secrets and PII are removed before model calls, verification and stored prose', async () => {
   const raw = 'Tìm Samsung email me@example.com số 0901234567 api_key=private-token';
   const events: unknown[] = [];
-  const p = fake([call('search_listings', { q: 'Samsung' }), text('Samsung giá 2 triệu')]);
+  const checks: unknown[] = [];
+  const p = fake([call('search_listings', { q: 'Samsung' }), text('Samsung giá 2 triệu')], async input => {
+    checks.push(input);
+    return true;
+  });
   const generate = p.generate;
   p.generate = async (...args) => {
     const wire = JSON.stringify(args[0]);
-    for (const secret of ['me@example.com', '0901234567', 'private-token']) assert.ok(!wire.includes(secret));
+    for (const secret of ['me@example.com', '0901234567', 'private-token', 'tool@example.com', 'tool-secret']) assert.ok(!wire.includes(secret));
     return generate(...args);
   };
   const result = await runConversation({
@@ -254,11 +258,14 @@ test('secrets and PII are removed before model calls, verification and stored pr
     history: [],
     message: raw,
     declarations,
-    execute: async () => ({ items: [product] }),
+    execute: async () => ({ items: [{ ...product, description: 'tool@example.com', token: 'tool-secret' }] }),
     signal: signal(),
     emit: e => events.push(e),
   });
-  assert.ok(!JSON.stringify(result).includes('private-token'));
+  assert.equal(checks.length, 1);
+  assert.match(JSON.stringify(checks), /\[EMAIL\]/);
+  assert.match(JSON.stringify(checks), /\[PHONE\]/);
+  assert.doesNotMatch(JSON.stringify({ checks, result }), /me@example\.com|0901234567|private-token|tool@example\.com|tool-secret/);
   assert.ok(events.every((e: any) => e.type === 'status'), 'Unverified model text must not reach the client');
   assert.equal(redact('Bearer secret.jwt.value'), 'Bearer [REDACTED]');
   assert.deepEqual(redactValue({ token: 'secret', title: 'me@example.com' }), { token: '[REDACTED]', title: '[EMAIL]' });

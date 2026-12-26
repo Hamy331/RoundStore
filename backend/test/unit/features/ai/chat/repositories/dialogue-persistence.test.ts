@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { prisma } from '../../../../../../src/lib/prisma.js';
 import { send } from '../../../../../../src/features/ai/chat/services/chat.service.js';
-import { ToolSession } from '../../../../../../src/features/ai/chat/services/chat-tools.js';
-import { emptyState } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
+import { ToolSession } from '../../../../../../src/features/ai/chat/services/tools/chat-tools.js';
+import { emptyState } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
 import type { AiProvider } from '../../../../../../src/features/ai/shared/ai.type.js';
 
 test('persisted shopping state survives reopening; retry is idempotent and failed tools do not change it', async t => {

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { coreTerms, termMatch } from '../../../../../../src/features/ai/rag/services/listings/listing-source.service.js';
 import { highlights, toCard } from '../../../../../../src/features/ai/rag/services/listings/listing-card.service.js';
-import { detailsReply, money, searchReply, prepareSearch } from '../../../../../../src/features/ai/chat/services/shopping.service.js';
-import { emptyState } from '../../../../../../src/features/ai/chat/services/chat-memory.js';
+import { detailsReply, money, searchReply, prepareSearch } from '../../../../../../src/features/ai/chat/services/tools/shopping.service.js';
+import { emptyState } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
 import type { ListingCard } from '../../../../../../src/features/ai/shared/ai.type.js';
 
 test('chỉ tin có tên sản phẩm trong tiêu đề / thuộc tính mới khớp; mô tả và từ chung chung không tính', () => {
