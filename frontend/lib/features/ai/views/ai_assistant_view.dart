@@ -125,6 +125,7 @@ class _AiAssistantViewState extends State<AiAssistantView> {
             ),
           ),
           IconButton(
+            // nút gửi: bận hoặc lỗi thì vô hiệu hóa, còn lại thì gửi câu hỏi
             tooltip: l10n.listingSend,
             icon: const Icon(Icons.send_outlined),
             onPressed: state.canSend
@@ -159,10 +160,13 @@ class _AiAssistantViewState extends State<AiAssistantView> {
 
   /// Nút Gửi và phím Enter gọi hàm này. Cubit nhận câu hỏi trước khi View xóa ô nhập.
   void _send() {
-    if (_input.text.trim().isEmpty || !_cubit.state.canSend) return;
+    if (_input.text.trim().isEmpty || !_cubit.state.canSend) {
+      return; // kiểm tra tin nhắn rỗng, đc phép gửi chưa
+    }
+    // trạng thái cuộn sẽ thay đổi khi gửi câu hỏi → về cuối
     _returnToEnd = _awayFromEnd;
-    _cubit.submitted(_input.text);
-    _input.clear();
+    _cubit.submitted(_input.text); // truyền câu hỏi sang cubit
+    _input.clear(); // xóa ô nhập
   }
 
   void _updateAwayFromEnd() {

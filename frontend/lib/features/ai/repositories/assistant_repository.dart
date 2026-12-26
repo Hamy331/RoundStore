@@ -27,7 +27,9 @@ class AssistantRepository {
   }) async {
     final Response<ResponseBody> response;
     try {
-      // 1. Sang chat.route.ts ở Backend. Phần :id trên URL là conversationId.
+      // Dio gửi HTTP POST đến chat.route.ts backend
+      // kèm conversationId, requestId và message, yêu cầu phản hồi dạng SSE.
+      // Biến response chứa phản hồi HTTP và luồng dữ liệu từ backend.
       response = await _dio.post<ResponseBody>(
         '/ai/assistant/conversations/$conversationId/messages/stream',
         data: {'requestId': requestId, 'message': message},
