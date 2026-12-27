@@ -23,11 +23,18 @@ export const searchArgs = z.object({
 }).strict().refine((value) => !value.minPrice || !value.maxPrice || Number(value.minPrice) <= Number(value.maxPrice), { message: 'Giá thấp nhất phải không lớn hơn giá cao nhất.' });
 // Gemini chọn thao tác. Chỉ các trường của searchArgs được chuyển cho truy vấn RAG.
 export const searchToolArgs = searchArgs.safeExtend({
-  refine: z.boolean().optional().describe('Reuse the previous filters when refining the same product.'),
+  resultsOnly: z.boolean().optional().describe('Chỉ cần hiện danh sách sau khi tìm hoặc đổi bộ lọc. Bỏ qua khi cần tư vấn, so sánh hoặc tra cứu thêm.'),
+  refine: z.boolean().optional().describe('Dùng lại bộ lọc khi điều chỉnh tìm kiếm cùng sản phẩm.'),
   clear: z.array(z.enum(['brand', 'minPrice', 'maxPrice', 'area', 'condition', 'context', 'subcategoryId'])).optional(),
-  askBudget: z.boolean().optional().describe('Save the criteria and ask for a budget before searching.'),
-  cheaperThanId: z.string().min(1).max(100).optional().describe('ID read by listing_details in this turn.'),
+  askBudget: z.boolean().optional().describe('Lưu tiêu chí và hỏi ngân sách trước khi tìm.'),
+  cheaperThanId: z.string().min(1).max(100).optional().describe('ID đã đọc bằng listing_details trong lượt này.'),
 });
-export const detailsArgs = z.object({ ids: z.array(z.string().min(1).max(100)).min(1).max(3) }).strict();
+export const detailsArgs = z.object({
+  ids: z.array(z.string().min(1).max(100)).min(1).max(3),
+  detailsOnly: z.boolean().optional().describe('Chỉ xem thông tin một tin, không so sánh hay tìm tiếp.'),
+}).strict();
+export const quotaArgs = z.object({
+  summary: z.enum(['drafts', 'plan', 'posting']).optional().describe('Chỉ xem số nháp còn lại, tên gói hoặc lượt đăng từng nhóm. Bỏ qua khi cần giải thích.'),
+}).strict();
 export const knowledgeArgs = z.object({ query: z.string().trim().min(2).max(300) }).strict();
 export const noArgs = z.object({}).strict();

@@ -8,6 +8,21 @@ import { declarations, validateTool } from '../../../../../../src/features/ai/ch
 import { GeminiProvider } from '../../../../../../src/features/ai/shared/gemini.provider.js';
 
 const signal = () => AbortSignal.timeout(5000);
+test('Gemini sees the same strictly bounded options as the Zod tool schemas', () => {
+  const schemas = new Map(declarations.map(d => [d.name, d.parametersJsonSchema as {
+    properties: Record<string, { type: string; enum?: string[] }>; additionalProperties: boolean;
+  }]));
+  assert.equal(schemas.size, 5);
+  for (const schema of schemas.values()) {
+    assert.equal(schema.additionalProperties, false);
+    assert.ok(!('userId' in schema.properties));
+  }
+  assert.equal(schemas.get('search_listings')!.properties.resultsOnly.type, 'boolean');
+  assert.equal(schemas.get('listing_details')!.properties.detailsOnly.type, 'boolean');
+  assert.deepEqual(schemas.get('my_quota')!.properties.summary.enum, ['drafts', 'plan', 'posting']);
+  assert.throws(() => validateTool('my_quota', { summary: 'admin' }), AppError);
+});
+
 test('tool allowlist rejects cross-account arguments, SQL, excessive comparisons and unknown tools', () => {
   for (const [name, args] of [
     ['my_quota', { userId: 'victim' }], ['search_listings', { q: 'phone', sql: 'SELECT password FROM User' }],
@@ -22,7 +37,6 @@ test('function response preserves call id and signed model content, then answers
   const call: Content = { role: 'model', parts: [{ thoughtSignature: 'signed', functionCall: { id: 'c1', name: 'my_quota', args: {} } }] };
   let round = 0;
   const provider: AiProvider = {
-    verifyGrounding: async () => true,
     embeddingModel: 'test', embed: async () => [],
     generate: async (contents) => {
       if (++round === 1) return call;
@@ -56,7 +70,8 @@ test('runaway tool calls and exhausted deadlines stop before further execution',
     history: [],
     message: 'x',
     declarations,
-    execute: async () => { calls++; return {}; },
+    // Kết quả có dữ liệu để kiểm tra trần số vòng. Kết quả rỗng đã bị chặn từ lần gọi lại đầu tiên.
+    execute: async () => { calls++; return { remaining: { drafts: 1 } }; },
     signal: signal(),
   }), { code: 'AI_TOOL_LIMIT' });
   assert.equal(calls, 3);

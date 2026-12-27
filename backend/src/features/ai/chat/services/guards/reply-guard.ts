@@ -1,7 +1,7 @@
 import { redact } from '../../../../../common/security/redaction.js';
 import { detailsReply } from '../tools/shopping.service.js';
-import type { AiProvider } from '../../../shared/ai.type.js';
-import { foldVietnamese as normalize } from '../../../../../common/text/vietnamese.js';
+import { containsInstruction } from '../../../shared/ai-guard.js';
+import { foldSpaces as normalize } from '../../../../../common/text/vietnamese.js';
 import { citedIds, READ_POLICY, withoutCitations } from '../response/citations.js';
 
 export const NO_EVIDENCE = 'Mình chưa có đủ dữ liệu đã kiểm chứng để trả lời. Bạn thử nói rõ sản phẩm hoặc nội dung RoundStore cần tìm nhé.';
@@ -29,7 +29,14 @@ export function missingEvidence(required: string[], evidence: Evidence[]): boole
   return required.some(tool => !evidence.some(e => (tool === 'listings' ? listingTools.has(e.tool) : e.tool === tool) && hasData(e)));
 }
 
-// Chỉ kiểm tra câu trả lời sau khi chạy tool. Không dùng từ khóa để định tuyến câu hỏi.
+// Chỉ xét kết quả sau khi lọc. Lỗi tham số không tạo evidence nên Gemini vẫn có thể sửa.
+export function emptyTools(evidence: Evidence[]) {
+  const missing = new Set(evidence.map(e => e.tool));
+  for (const e of evidence) if (hasData(e)) missing.delete(e.tool);
+  return missing;
+}
+
+// Nhận diện dữ kiện cần có bằng chứng. Gemini vẫn tự chọn công cụ.
 function claimSources(text: string): string[] {
   const q = normalize(text);
   const tools: string[] = [];
@@ -38,6 +45,22 @@ function claimSources(text: string): string[] {
   if (/chinh sach|quy dinh|hoan tien|doi tra|tra hang|bao hanh|dieu khoan|gia goi|\bphi\b|(?:huong dan|cach) (?:dang tin|bao cao|doi tra|mua hang|luu nhap)|policy|refund/.test(q)) tools.push('search_knowledge');
   if (/\b(?:tim|mua|gia|san pham|so sanh|dien thoai|laptop|iphone|samsung|re hon|cai thu|listing)\b/.test(q) && !tools.length) tools.push('listings');
   return tools;
+}
+
+/** Chỉ thử tra lại khi câu hỏi hoặc câu trả lời suông có dấu hiệu cần dữ liệu thật. */
+export function needsLookup(message: string, candidate: string) {
+  return claimSources(message).length > 0 || claimSources(candidate).length > 0
+    || /\d/.test(candidate) || citedIds(candidate).length > 0;
+}
+
+/** Chỉ cho phép trả bằng mẫu nếu câu hỏi không cần phân tích hoặc nguồn khác. */
+export function simpleRequest(message: string, tool: string) {
+  const q = normalize(message);
+  const required = tool === 'my_quota' ? 'my_quota' : 'listings';
+  return !claimSources(message).some(source => source !== required)
+    && !(tool === 'search_listings' && /\bchi tiet\b/.test(q))
+    && !(tool === 'listing_details' && /\b(tim|re hon|khac|cheaper)\b/.test(q))
+    && !/\b(va|dong thoi|sau do|roi|so sanh|tu van|nen mua|nen chon|giai thich|vi sao|tai sao|huong dan|compare|recommend|explain)\b/.test(q);
 }
 
 /** Nếu không xác minh được câu trả lời, dựng lại từ các trường do backend cung cấp. */
@@ -83,10 +106,12 @@ export function evidenceFallback(evidence: Evidence[]): string {
   return redact(parts.join('\n\n') || NO_EVIDENCE);
 }
 
-/** Kiểm tra tiền, số liệu, ID, đường dẫn và nguồn trước khi nhờ Gemini đối chiếu nội dung. */
+/** Đối chiếu tiền, số liệu, ID, đường dẫn và nguồn với kết quả của lượt hiện tại. */
 export function referencesMatch(text: string, evidence: Evidence[]): boolean {
   const data = JSON.stringify(evidence);
-  const prices = new Set(evidence.flatMap(e => (listingTools.has(e.tool) ? record(e.data).items ?? [] : e.tool === 'my_seller_insights' ? record(e.data).top ?? [] : []).map((i: any) => String(Number(i.price)))));
+  const listings: { id: string; title: string; price: string }[] = evidence.flatMap(e =>
+    listingTools.has(e.tool) ? record(e.data).items ?? [] : e.tool === 'my_seller_insights' ? record(e.data).top ?? [] : []);
+  const prices = new Set(listings.map(item => String(Number(item.price))));
   const numbers = new Set<string>();
   function collect(value: unknown) {
     if (typeof value === 'number') numbers.add(String(value));
@@ -100,14 +125,22 @@ export function referencesMatch(text: string, evidence: Evidence[]): boolean {
   const uuids = text.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi) ?? [];
   if (uuids.some(id => !data.includes(id))) return false;
   for (const m of text.matchAll(/(?:mã tin|ma tin|listing id)\s*[:#]\s*([\w-]+)/gi)) {
-    if (!evidence.some(e => (listingTools.has(e.tool) ? record(e.data).items ?? [] : e.tool === 'my_seller_insights' ? record(e.data).top ?? [] : []).some((i: any) => i.id === m[1]))) return false;
+    if (!listings.some(item => item.id === m[1])) return false;
   }
   const sources = evidence.flatMap(e => e.tool === 'search_knowledge' ? record(e.data).sources ?? [] : []);
   if (citedIds(text).some(id => !sources.some((s: any) => s.id === id))) return false;
   const urls = text.match(/https?:\/\/[^\s)\]]+/g) ?? [];
   if (urls.some(url => !data.includes(url))) return false;
-  for (const m of text.matchAll(moneyPattern())) {
-    if (!prices.has(moneyAmount(m[1], m[2]))) return false;
+  // Nếu một dòng nêu rõ một tin, không lấy giá của tin khác để xác nhận dòng đó.
+  for (const line of text.split('\n')) {
+    const amounts = [...line.matchAll(moneyPattern())];
+    if (!amounts.length) continue;
+    const label = normalize(line);
+    const named = listings.filter(item => item.title && label.includes(normalize(item.title)));
+    for (const m of amounts) {
+      const amount = moneyAmount(m[1], m[2]);
+      if (!prices.has(amount) || (named.length === 1 && amount !== String(Number(named[0].price)))) return false;
+    }
   }
   // “4.” ở đầu dòng là số thứ tự của danh sách, không phải số liệu.
   const withoutReferences = withoutCitations(text).replace(/^[ \t]*(?:\*\*)?\d{1,2}[.)](?:\*\*)?(?=\s)/gm, '').replace(moneyPattern(), '').replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, '');
@@ -129,56 +162,112 @@ export function readRedirect(text: string) {
  * Bỏ các dòng không khớp dữ liệu, giữ phần còn lại của câu trả lời chính sách.
  * Không giữ gì nếu dòng mở đầu (thường là kết luận) sai, quá nửa số dòng sai, hoặc phần còn lại không dẫn nguồn.
  */
-function keepLines(text: string, matches: (line: string, number: number) => boolean): string | undefined {
+function keepLines(text: string, check: (line: string) => string | undefined): string | undefined {
   const lines = text.split('\n').filter(line => line.trim());
-  const kept = lines.filter((line, index) => matches(line, index + 1));
+  const checked = lines.map(check);
+  const kept = checked.filter(line => line !== undefined);
   const introOnly = /:\**\s*$/.test(lines[0] ?? '');
-  if (kept[0] !== lines[0] && !introOnly) return undefined;
+  if (!checked[0] && !introOnly) return undefined;
   if (kept.length * 2 < lines.length || !citedIds(kept.join('\n')).length) return undefined;
-  console.warn(`[ai] answer trimmed: ${lines.length - kept.length}/${lines.length} lines`);
   return kept.join('\n');
 }
 
-/** Ghi vì sao câu trả lời bị thay, không ghi câu hỏi hay nội dung. Tra log bằng “[ai] answer replaced”. */
-function rejected(reason: 'missing_data' | 'numbers_or_sources' | 'no_citation' | 'not_supported' | 'verify_failed', evidence: Evidence[]) {
-  console.warn(`[ai] answer replaced: ${reason} (${[...new Set(evidence.map(e => e.tool))].join(', ')})`);
-  return evidenceFallback(evidence);
+function quotaFields(q: string) {
+  const drafts = /\bnhap\b/.test(q) && /\b(?:con|luu them)\b/.test(q);
+  const plan = /\b(?:goi (?:hien tai|cua ban)|ban (?:hien )?dang (?:su dung|dung) goi|tai khoan cua ban: .*goi)\b/.test(q);
+  return { drafts, plan };
 }
 
-export async function guardedAnswer(provider: AiProvider, message: string, candidate: string, evidence: Evidence[], signal: AbortSignal): Promise<string> {
-  // 1. Dữ liệu phải đến từ đúng công cụ trong lượt này. Không dùng lại số cũ trong lịch sử.
-  const required = [...new Set(evidence.map(item => item.tool))];
-  if (!evidence.length || missingEvidence(required, evidence)) {
-    console.warn(`[ai] answer replaced: ${evidence.length ? 'nothing_found' : 'no_tool_call'} (${required.join(', ')})`);
-    return NO_EVIDENCE;
-  }
-  let safe = redact(candidate);
-  // “Giá Đẩy tin” hay “người mua” trong câu trả lời chính sách không phải là nói về tin đăng.
-  const fromKnowledge = evidence.some(e => e.tool === 'search_knowledge' && hasData(e));
-  // Dòng đã dẫn nguồn nói về tài liệu, nên “hạn mức” hay “thống kê” ở đó cũng không phải số liệu của tài khoản.
-  const uncited = fromKnowledge ? safe.split('\n').filter(line => !citedIds(line).length).join('\n') : safe;
-  const claims = claimSources(uncited).filter(tool => tool !== 'listings' || !fromKnowledge);
-  if (missingEvidence(claims, evidence)) return rejected('missing_data', evidence);
+/** Không tách số tiền, nhóm [nguồn:a; b] hay trích dẫn đặt sau dấu chấm. */
+function splitClaims(line: string) {
+  const sentences = line.split(/(?<=[.!?;\]])[ \t]+(?![ \t]|\[(?:nguồn|source):|[^\s\[\]]+\])/i);
+  return sentences.flatMap(sentence => {
+    const { drafts, plan } = quotaFields(normalize(sentence));
+    return (drafts || plan) && citedIds(sentence).length ? sentence.split(/\s+(?=và\s)/i) : [sentence];
+  });
+}
 
-  // 2. Kiểm tra giá, hạn mức và nguồn. Câu trả lời dựa trên tài liệu phải dẫn nguồn.
-  if (!referencesMatch(safe, evidence)) {
-    const kept = fromKnowledge ? keepLines(safe, line => referencesMatch(line, evidence)) : undefined;
-    if (!kept || !referencesMatch(kept, evidence)) return rejected('numbers_or_sources', evidence);
-    safe = kept;
-  }
-  if (fromKnowledge && !citedIds(safe).length) return rejected('no_citation', evidence);
+function checkPolicyLine(line: string, otherTools: Evidence[], sources: { id: string }[]) {
+  const checked: string[] = [];
+  for (const part of splitClaims(line)) {
+    if (/^\s*\d{1,2}\.$/.test(part)) { checked.push(part); continue; } // Số thứ tự.
+    const ids = citedIds(part);
+    const cited = sources.filter(source => ids.includes(source.id));
+    if (ids.some(id => !cited.some(source => source.id === id))) return;
 
-  // 3. chat-verify.md đối chiếu ý nghĩa với dữ liệu thật, kể cả chính sách, hạn mức và thống kê.
-  // Tối đa 10 giây trong thời gian còn lại của lượt. Nếu không xác minh được thì dùng dữ liệu gốc.
-  let reason: 'not_supported' | 'verify_failed' = 'not_supported';
-  try {
-    const verificationSignal = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-    // runConversation đã che câu hỏi và kết quả tool. GeminiProvider kiểm tra lần cuối khi gửi.
-    const verdict = await provider.verifyGrounding?.({ question: message, answer: safe, evidence }, verificationSignal);
-    if (verdict === true) return safe;
-    const kept = Array.isArray(verdict) && fromKnowledge ? keepLines(safe, (_, number) => !verdict.includes(number)) : undefined;
-    if (kept) return kept;
-  } catch { reason = 'verify_failed'; /* Hết giờ hoặc hết hạn mức: dùng phương án dự phòng nếu lượt chưa bị hủy. */ }
-  signal.throwIfAborted();
-  return rejected(reason, evidence);
+    // Nguồn chính sách không chứng minh số nháp còn lại, kể cả khi hai số trùng nhau.
+    const plain = withoutCitations(part).replace(/\s+([.!?;])/g, '$1').trimEnd();
+    const q = normalize(plain);
+    const { drafts, plan } = quotaFields(q);
+    if (drafts || plan) {
+      const quota = record(otherTools.find(e => e.tool === 'my_quota')?.data);
+      const remaining = quota.remaining?.drafts, name = quota.plan?.name;
+      if (drafts && typeof remaining !== 'number') return;
+      if (plan && (!name || !q.includes(normalize(name)))) return;
+      const data = { drafts: drafts ? remaining : undefined, plan: plan ? name : undefined };
+      if (!referencesMatch(plain, [{ tool: 'my_quota', data }])) return;
+      checked.push(plain);
+      continue;
+    }
+
+    // Mỗi ý chính sách chỉ được dùng các đoạn nó dẫn. Ý khác lấy số liệu từ tool của lượt này.
+    if (!ids.length && missingEvidence(claimSources(part).filter(tool => tool.startsWith('my_')), otherTools)) return;
+    const allowed = ids.length ? [{ tool: 'search_knowledge', data: { sources: cited } }] : otherTools;
+    if (!referencesMatch(part, allowed)) return;
+    checked.push(part);
+  }
+  return checked.join(' ');
+}
+
+/** Dữ liệu cá nhân luôn thuộc người đăng nhập, kể cả khi câu hỏi nhắc tên người khác. */
+export function ownAccount(text: string, evidence: Evidence[]) {
+  const personal = evidence.some(e => (e.tool === 'my_quota' || e.tool === 'my_seller_insights') && hasData(e));
+  if (!personal || text === NO_EVIDENCE || /tài khoản của bạn/i.test(text)) return text;
+  return `Theo tài khoản của bạn:\n${text}`;
+}
+
+/** Thiếu một nguồn thì dựng phần còn lại từ dữ liệu thật, không dùng lời đoán của Gemini. */
+function partialAnswer(safe: string, evidence: Evidence[], missing: Set<string>, question: string) {
+  const available = evidence.filter(hasData);
+  if (!available.length) return NO_EVIDENCE;
+  const answers: string[] = [];
+  const facts = available.filter(e => e.tool !== 'search_knowledge');
+  const quota = record(facts.find(e => e.tool === 'my_quota')?.data);
+  const q = normalize(question);
+  if (facts.length === 1 && /\bnhap\b/.test(q) && typeof quota.remaining?.drafts === 'number') {
+    answers.push('Bạn có thể lưu thêm ' + quota.remaining.drafts + ' tin nháp.');
+    if (/\bgoi\b/.test(q) && quota.plan?.name) answers.push('Gói hiện tại của bạn là ' + quota.plan.name + '.');
+  } else if (facts.length) answers.push(evidenceFallback(facts));
+
+  // Nếu chỉ thiếu dữ liệu cá nhân, vẫn giữ kết luận chính sách có trích dẫn hợp lệ.
+  const sources = available.flatMap(e => e.tool === 'search_knowledge' ? record(e.data).sources : []);
+  if (sources.length) {
+    const cited = containsInstruction(safe) ? [] : safe.split('\n').flatMap(splitClaims)
+      .filter(part => citedIds(part).length && checkPolicyLine(part, [], sources));
+    answers.push(cited.join('\n') || READ_POLICY);
+  }
+  if (missing.has('search_knowledge')) answers.push('Mình chưa tìm thấy tài liệu phù hợp để xác nhận phần chính sách.');
+  if (missing.has('my_quota')) answers.push('Mình chưa xác nhận được hạn mức tài khoản.');
+  if (missing.has('my_seller_insights')) answers.push('Mình chưa có đủ dữ liệu thống kê của shop.');
+  if ([...missing].some(tool => listingTools.has(tool))) answers.push('Mình chưa tìm được tin đăng phù hợp trong lần tra này.');
+  return redact(answers.join('\n'));
+}
+
+/** Kiểm tra bằng code ngay trên dữ liệu đã lấy, không gửi thêm yêu cầu tới Gemini. */
+export function guardedAnswer(candidate: string, evidence: Evidence[], question = ''): string {
+  if (!evidence.length) return NO_EVIDENCE;
+  const safe = redact(candidate);
+  const missing = emptyTools(evidence);
+  if (missing.size) return partialAnswer(safe, evidence, missing, question);
+  if (containsInstruction(safe)) return evidenceFallback(evidence);
+  if (!evidence.some(e => e.tool === 'search_knowledge')) {
+    return !missingEvidence(claimSources(safe), evidence) && referencesMatch(safe, evidence)
+      ? safe : evidenceFallback(evidence);
+  }
+
+  // Chỉ giữ dòng khi từng ý trong đó đều khớp đúng nguồn.
+  const sources = evidence.flatMap(e => e.tool === 'search_knowledge' ? record(e.data).sources ?? [] : []);
+  const otherTools = evidence.filter(e => e.tool !== 'search_knowledge');
+  const kept = keepLines(safe, line => checkPolicyLine(line, otherTools, sources));
+  return kept ?? evidenceFallback(evidence);
 }

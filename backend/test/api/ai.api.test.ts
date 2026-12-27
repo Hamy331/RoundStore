@@ -241,8 +241,8 @@ test('prompt redirects discard tool data and preserve the shopping state across 
   ]);
   t.mock.method(ToolSession.prototype, 'execute', async function(this: ToolSession, tool: string) {
     assert.equal(tool, 'search_knowledge');
-    this.knowledge = [{ id: 'test-source', documentId: 'test-document', title: 'Test', text: 'Văn bản chỉ dùng trong kiểm thử' }];
-    return { sources: this.knowledge };
+    const sources = [{ id: 'test-source', documentId: 'test-document', title: 'Test', text: 'Văn bản chỉ dùng trong kiểm thử' }];
+    return { sources };
   });
   const ask = (message: string) => send({ userId: 'user-buyer', conversationId, requestId: randomUUID(), message, provider });
   await ask('Tìm ghế');
@@ -274,7 +274,6 @@ test('resuming shopping restores the budget but clears the old selection when ne
       searches++;
     }
     const items = [{ id: 'desk-' + searches, title: 'Bàn', price: '800000', areaLabel: 'Hà Nội' }];
-    this.reply.listings = items;
     return { items };
   });
   const ask = (message: string) => send({ userId: 'user-buyer', conversationId, requestId: randomUUID(), message, provider });

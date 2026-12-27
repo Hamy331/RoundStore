@@ -1,4 +1,6 @@
 import { AppError } from '../../../../../common/errors/app-error.js';
+import { foldSpaces } from '../../../../../common/text/vietnamese.js';
+import { containsInstruction } from '../../../shared/ai-guard.js';
 import { parse } from '../../../../../common/validation/schemas.js';
 import { searchArgs, searchToolArgs } from '../../chat.validator.js';
 import type { activeCategories } from '../../../rag/repositories/category.repository.js';
@@ -15,7 +17,7 @@ export type Catalog = Pick<Awaited<ReturnType<typeof activeCategories>>[number],
 
 /** Chỉ chạy sau khi Gemini đã chọn search_listings. Không tự chọn tool theo câu hỏi. */
 export function prepareSearch(state: ConversationState, args: unknown, catalog: Catalog | undefined, evidence: Evidence[]) {
-  const { refine, clear, askBudget, cheaperThanId, q, context, ...filters } = parse(searchToolArgs, args);
+  const { refine, clear, askBudget, cheaperThanId, resultsOnly, q, context, ...filters } = parse(searchToolArgs, args);
   const old = state.slots;
   const reuse = (refine || cheaperThanId) && !(filters.categoryId && old.categoryId && filters.categoryId !== old.categoryId);
   const slots: Slots = reuse ? { ...old } : {};
@@ -52,14 +54,21 @@ export function prepareSearch(state: ConversationState, args: unknown, catalog: 
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value != null)),
     ...(code && { condition: code }), ...(hint && { context: hint }),
   });
-  return { slots, search, askBudget: askBudget && !slots.minPrice && !slots.maxPrice };
+  return { slots, search, resultsOnly, askBudget: askBudget && !slots.minPrice && !slots.maxPrice };
 }
 
 /**
  * Lời dẫn cho kết quả tìm: nói rõ có bao nhiêu tin đúng sản phẩm hỏi, tin cùng loại để tham khảo, hoặc chưa có tin nào.
  * Thông tin từng tin nằm trên thẻ (ảnh, giá, tình trạng, thông số) nên lời dẫn không liệt kê lại, không ghi mã tin.
  */
-export function searchReply(slots: Slots, cards: ListingCard[]): { text: string; suggestions?: string[] } {
+export function searchReply(slots: Slots, cards: ListingCard[], message?: string): { text: string; suggestions?: string[] } {
+  // Tên và nhu cầu do Gemini tách có thể chứa văn bản tự sinh. Chỉ nhắc lại cụm có trong câu hỏi hoặc tên tin.
+  if (message !== undefined) {
+    const labels = [message, ...cards.map(card => card.title ?? '')].map(foldSpaces);
+    const known = (value?: string | null) => value && /^[\p{L}\p{N} +,()-]+$/u.test(value)
+      && !containsInstruction(value) && labels.some(label => label.includes(foldSpaces(value))) ? value : undefined;
+    slots = { ...slots, query: known(slots.query), brand: known(slots.brand), preferences: known(slots.preferences) };
+  }
   // Đếm riêng tin khớp tên và tin cùng loại để người dùng biết kết quả nào chỉ để tham khảo.
   const exact = cards.filter((card) => card.match !== 'related').length;
   const related = cards.length - exact;

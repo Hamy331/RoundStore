@@ -13,8 +13,7 @@ test('Gemini tool round trip keeps thought signatures and only sends status even
   const provider = new GeminiProvider('test', async (url, options) => {
     assert.ok(String(url).endsWith(':generateContent'));
     const body = JSON.parse(String(options?.body));
-    // Lời gọi kiểm chứng (verifyGrounding) không kèm tools
-    if (!body.tools) return answer([{ text: '{"supported":true}' }]);
+    assert.ok(body.tools, 'Only tool-enabled conversation requests are expected');
     assert.equal(body.toolConfig.functionCallingConfig.mode, 'AUTO');
     assert.deepEqual(body.tools[0].functionDeclarations.map((tool: { name: string }) => tool.name), declarations.map(d => d.name));
     assert.equal(body.generationConfig.responseMimeType, undefined);

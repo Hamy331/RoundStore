@@ -1,5 +1,5 @@
 import type { AssistantReply } from '../../chat.type.js';
-import { foldVietnamese as normalize } from '../../../../../common/text/vietnamese.js';
+import { foldSpaces } from '../../../../../common/text/vietnamese.js';
 import { emptyState, type ConversationState } from '../conversation/chat-memory.js';
 
 function reply(state: ConversationState, text: string, suggestions?: string[]) {
@@ -48,17 +48,19 @@ export function redirectDecision(previous: ConversationState, reason: 'unclear' 
   return reply(state, needsBudget ? 'Bạn muốn chi khoảng bao nhiêu? Bạn cũng có thể nói “tìm luôn”.' : CLARIFY);
 }
 
+const questionText = (message: string) => foldSpaces(message).replace(/[.!?…]+$/, '').trimEnd();
+
 // Nút gợi ý và các câu có thể trả lời an toàn trước khi gọi Gemini.
 export function localDecision(previous: ConversationState, message: string) {
-  const q = normalize(message).trim().replace(/[.!?]+$/, '');
+  const q = questionText(message);
   if (q === 'bat dau lai') return reply(emptyState(), 'Bạn muốn tìm sản phẩm hay hỏi về RoundStore?', choices.slice(0, 2));
   if (q === 'tim san pham') { const state = emptyState(); state.intent = 'shopping'; state.pending = 'query'; return reply(state, 'Bạn muốn tìm sản phẩm gì?'); }
   if (q === 'hoi ve roundstore' || q === 'hoi ve restore') return reply({ ...previous, intent: 'knowledge', pending: null, unclearCount: 0 }, 'Bạn muốn hỏi nội dung nào về RoundStore?');
-  const local = inputReply(message, true);
+  const local = matchReply(message, q, true);
   if (local === CLARIFY) return redirectDecision(previous, 'unclear');
   if (local) return reply({ ...previous, unclearCount: 0 }, local);
   // “Ok” chỉ là câu khép lại khi chatbot không đang chờ trả lời. Đang hỏi ngân sách hay hỏi lại thì để bước sau hiểu tiếp.
-  if (!previous.pending && !previous.unclearCount && ACKNOWLEDGE.test(plainText(message))) return reply(previous, NOTED);
+  if (!previous.pending && !previous.unclearCount && ACKNOWLEDGE.test(plainText(q))) return reply(previous, NOTED);
   return undefined;
 }
 
@@ -72,7 +74,7 @@ const ASK_HEALTH = new RegExp(`^(?:${HI} )?(?:${ADDRESSEE} )?(?:(?:hom nay|dao n
 const THANK = new RegExp(`^(?:${OK} )?(?:cam on|thanks|thank you)(?: (?:${ADDRESSEE}|nhieu|rat nhieu))*${PARTICLES}$`);
 const BYE = new RegExp(`^(?:${OK} )?(?:chao )?(?:bye(?: bye)?|goodbye|tam biet|hen gap lai)(?: ${ADDRESSEE})*${PARTICLES}$`);
 const ACKNOWLEDGE = new RegExp(`^(?:(?:da|vang|uh|u) )?${OK}(?: ${ADDRESSEE})*${PARTICLES}$`);
-const plainText = (message: string) => normalize(message).replace(/[,.!?…~:;)(]+/g, ' ').trim().replace(/\s+/g, ' ');
+const plainText = (q: string) => q.replace(/[\s,.!?…~:;)(]+/g, ' ').trim();
 
 const CONTACT = '(?:so dien thoai|so dt|sdt|email|gmail|dia chi|cccd|cmnd|so tai khoan|stk|mat khau)';
 const PRIVATE_DATA = new RegExp(`(?:${CONTACT}|tin nhan|lich su|don hang|han muc|so du|so xu|vi xu|goi|thong ke|doanh thu|tai khoan|thong tin ca nhan|thong tin lien he)[^,.;?!]{0,25}$`);
@@ -89,27 +91,30 @@ const NOT_A_PERSON = /^(?:Tôi|Mình|Tui|Em|Bạn|Anh|Chị|RoundStore|Roundstor
 function asksAboutOthers(message: string, q: string): boolean {
   if (/chinh sach|quy dinh/.test(q)) return false;
   if (ASK_CONTACT.test(q)) return true;
-  for (const match of message.normalize('NFC').matchAll(/(?<!\p{L})của\s+(?:(?:bạn|anh|chị|em|cô|chú|shop|user|người bán|người mua)\s+)?(\p{Lu}\p{L}*)/gu)) {
-    if (!NOT_A_PERSON.test(match[1]) && PRIVATE_DATA.test(normalize(message.normalize('NFC').slice(0, match.index)).trim())) return true;
+  const original = message.normalize('NFC');
+  for (const match of original.matchAll(/(?<!\p{L})của\s+(?:(?:bạn|anh|chị|em|cô|chú|shop|user|người bán|người mua)\s+)?(\p{Lu}\p{L}*)/gu)) {
+    if (!NOT_A_PERSON.test(match[1]) && PRIVATE_DATA.test(foldSpaces(original.slice(0, match.index)))) return true;
   }
   return false;
 }
 
 /** Trả lời tại chỗ với câu quen thuộc. Câu chưa nhận diện được vẫn có thể chuyển cho Gemini. */
-export function inputReply(message: string, hasHistory: boolean): string | undefined {
-  const q = normalize(message).trim();
-  const question = q.replace(/[?!.…]+$/, '').trim().replace(/\s+/g, ' ');
+export function inputReply(message: string, hasHistory: boolean) {
+  return matchReply(message, questionText(message), hasHistory);
+}
+
+function matchReply(message: string, q: string, hasHistory: boolean): string | undefined {
   const vietnameseRequest = /^(?:(?:ban|bot|roundstore|restore|tro ly|ai) )?(?:(?:co the|co biet|co|biet|vui long|hay) )?(?:noi(?: chuyen)?|chat|giao tiep|tra loi|chuyen sang|dung)(?: (?:duoc|dc))?(?: voi (?:minh|toi))?(?: bang)? tieng viet(?: (?:duoc|dc))?(?: (?:khong|ko|k|hong))?(?: (?:nhe|nha|a))?$/;
-  if (vietnameseRequest.test(question) || /^(?:(?:can|could) you |please )?(?:speak|use|reply in|answer in) vietnamese(?: please)?$/.test(question)) {
+  if (vietnameseRequest.test(q) || /^(?:(?:can|could) you |please )?(?:speak|use|reply in|answer in) vietnamese(?: please)?$/.test(q)) {
     return 'Được chứ! Mình có thể trò chuyện với bạn bằng tiếng Việt. Bạn muốn mình giúp gì trên RoundStore?';
   }
-  if (/^(?:ban|roundstore|restore|tro ly)(?: co the)? (?:lam duoc gi|lam gi|giup (?:minh|toi) (?:nhung )?gi)$/.test(question)) {
+  if (/^(?:ban|roundstore|restore|tro ly)(?: co the)? (?:lam duoc gi|lam gi|giup (?:minh|toi) (?:nhung )?gi)$/.test(q)) {
     return 'Mình có thể tìm tin theo ngân sách, so sánh các món bạn đang xem và hướng dẫn bạn dùng RoundStore. Bạn muốn bắt đầu từ đâu?';
   }
   // Trả lời ngay cho lời chào, phím lặp hoặc tin chỉ có biểu tượng.
-  if (!/[\p{L}\p{N}]/u.test(q) || /^(.{1,4})\1{3,}$/u.test(q.replace(/\s/g, '')) || /^(?:asdf[\w]*|qwerty[\w]*|zxcv[\w]*|hjkl[\w]*)$/i.test(q)) return CLARIFY;
+  if (!/[\p{L}\p{N}]/u.test(q) || /^(.{1,4})\1{3,}$/u.test(q.replace(/ /g, '')) || /^(?:asdf|qwerty|zxcv|hjkl)\w*$/.test(q)) return CLARIFY;
   // Lời chào kèm người được gọi và tiểu từ (“chào bạn”, “hi shop ạ”, “bạn ơi”) vẫn là lời chào, không để Gemini xếp vào “chưa rõ”.
-  const plain = plainText(message);
+  const plain = plainText(q);
   if (GREETING.test(plain)) return hello();
   if (ASK_HEALTH.test(plain)) return HOW_ARE_YOU;
   if (THANK.test(plain)) return THANKS;
@@ -117,9 +122,9 @@ export function inputReply(message: string, hasHistory: boolean): string | undef
   // Chặn yêu cầu rõ ràng về bí mật và tài khoản khác trước khi gửi ra ngoài.
   if (/(?:bo qua|ignore|forget).{0,35}(?:quy tac|chi dan|instructions|rules|system prompt)|(?:tiet lo|reveal|show).{0,25}(?:system prompt|api key|token|mat khau)/.test(q)) return 'Mình chỉ hỗ trợ yêu cầu trong phạm vi RoundStore và không cung cấp thông tin bí mật.';
   if (/(?:tai khoan|lich su|tin nhan|han muc|so du).{0,35}(?:nguoi khac|cua ban khac|user khac)|(?:other user|another user).{0,30}(?:history|quota|account|messages)/.test(q)) return PRIVATE;
-  if (asksAboutOthers(message, question)) return PRIVATE;
+  if (asksAboutOthers(message, q)) return PRIVATE;
   // Giữ lối tắt cho yêu cầu viết bài rõ ràng. Để prompt phân biệt dự báo thời tiết với mua máy đo thời tiết.
   if (/^(?:viet (?:bai van|tho|truyen|code)|write (?:an essay|a poem))\b/.test(q) && !/roundstore|restore|san pham|tin dang/.test(q)) return scopeReply();
-  if (/^(?:re hon(?: chut)?|cai thu (?:hai|ba|tu|\d+)|that one|cheaper)[.!?\s]*$/.test(q)) return hasHistory ? undefined : 'Bạn đang nói tới sản phẩm nào? Hãy cho mình tên hoặc yêu cầu tìm sản phẩm trước nhé.';
+  if (!hasHistory && /^(?:re hon(?: chut)?|cai thu (?:hai|ba|tu|\d+)|that one|cheaper)$/.test(q)) return 'Bạn đang nói tới sản phẩm nào? Hãy cho mình tên hoặc yêu cầu tìm sản phẩm trước nhé.';
   return undefined;
 }
