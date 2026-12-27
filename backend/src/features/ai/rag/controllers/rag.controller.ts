@@ -4,9 +4,10 @@ import type { AuthRequest } from '../../../../middlewares/auth.middleware.js';
 import { parse } from '../../../../common/validation/schemas.js';
 import { ok } from '../../../../common/http/response.js';
 import { configuredProvider } from '../../shared/gemini.provider.js';
-import { indexDocument, indexStatus } from '../services/rag.service.js';
-import { cleanupVectors } from '../services/cleanup.service.js';
+import { indexDocument, indexStatus } from '../index.js';
+import { cleanupVectors } from '../4-vector-store/cleanup.js';
 
+/** Điểm vào từ API quản trị. Xem tiếp indexDocument() trong pipeline.ts. */
 export async function index(req: AuthRequest, res: Response) {
   const id = parse(z.string().min(1).max(100), req.params.id);
   parse(z.object({}).strict(), req.body ?? {});

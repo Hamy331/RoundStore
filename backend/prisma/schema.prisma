@@ -493,6 +493,7 @@ enum ListingStatus {
 model Listing {
   conversations Conversation[]
   aiIndex AiListingIndex?
+  aiIndexTask AiListingIndexTask?
   id            String           @id @default(uuid())
   /// Mã số ngắn tự tăng dùng trong URL đẹp (/listings/<tên>-<shortId>)
   shortId       Int              @unique @default(autoincrement())
@@ -569,6 +570,17 @@ model ListingViewDaily {
 
   @@id([listingId, day])
   @@index([day])
+}
+
+/// Mỗi tin có tối đa một yêu cầu index. runAt null khi đã hết số lần thử lại.
+model AiListingIndexTask {
+  listingId String @id
+  listing   Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  runAt     DateTime? @default(now()) @db.Timestamptz(3)
+  failures  Int @default(0)
+  leaseId   String? @db.Uuid
+
+  @@index([runAt])
 }
 
 model AiListingIndex {

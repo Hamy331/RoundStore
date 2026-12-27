@@ -60,6 +60,8 @@ export async function moderate(tx: Prisma.TransactionClient, actorId: string, id
     const days = item.displayDays ?? (await storePackageForUser(tx, item.ownerId, now)).package.displayDays;
     ({ expiresAt, startsAt, scheduled } = approvalWindow(item.expiresAt, item.startsAt, now, days));
   }
+  // Khi tin chuyển sang AVAILABLE, trigger invalidate_ai_listing_index ghi yêu cầu index.
+  // Sau commit, PostgreSQL báo cho listing-index.listener.ts. Duyệt tin không chờ Gemini tạo vector.
   const status = action === 'APPROVE' ? (scheduled ? ListingStatus.HIDDEN : ListingStatus.AVAILABLE) : ListingStatus.REJECTED;
   // Tin bị từ chối / gỡ không còn suất đã trả: sửa lại để đăng thì phải xin suất mới
   changed(await listingRepository.updateWhereVersion(tx, id, item.status, expected,
@@ -126,6 +128,7 @@ async function moderateRevision(tx: Prisma.TransactionClient, actorId: string,
   if (!category || !usableCategory(category.metadata, item.subcategoryId, revision.condition) || condition?.active === false) {
     throw new AppError(409, 'INVALID_LISTING', 'Danh mục hoặc tình trạng không còn được sử dụng.');
   }
+  // Với tin đang công khai, cùng trigger sẽ index lại khi nội dung tìm kiếm thay đổi.
   changed(await listingRepository.applyRevision(tx, item.id, item.status, expected, {
     title: revision.title, description: revision.description, price: revision.price,
     isNegotiable: revision.isNegotiable, isFree: revision.isFree, multipleUnits: revision.multipleUnits, meetUp: revision.meetUp,

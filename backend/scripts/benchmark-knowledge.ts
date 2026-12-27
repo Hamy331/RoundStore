@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { readFileSync } from 'node:fs';
 import { prisma } from '../src/lib/prisma.js';
 import { configuredProvider } from '../src/features/ai/shared/gemini.provider.js';
-import { retrieve } from '../src/features/ai/rag/services/rag.service.js';
+import { retrieve } from '../src/features/ai/rag/index.js';
 
 // Judgments apply to the three bootstrap guides. Re-label if the corpus changes.
 const groups = [

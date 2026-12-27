@@ -7,8 +7,8 @@ import { AppError } from '../src/common/errors/app-error.js';
 import { withQuotaTransaction } from '../src/features/commerce/index.js';
 import { normalizeKnowledge } from '../src/features/content/content.validator.js';
 import { GeminiProvider } from '../src/features/ai/shared/gemini.provider.js';
-import { indexDocument, retrieve } from '../src/features/ai/rag/services/rag.service.js';
-import { configuredVectorStore } from '../src/features/ai/rag/repositories/qdrant.repository.js';
+import { indexDocument, retrieve } from '../src/features/ai/rag/index.js';
+import { configuredVectorStore } from '../src/features/ai/rag/4-vector-store/qdrant.repository.js';
 
 const documents = z.array(z.object({
   id: z.string().regex(/^restore-bootstrap-[a-z-]+-v1$/), title: z.string().min(1), content: z.string().min(20),

@@ -1,4 +1,4 @@
-import { lexicalVector } from '../../../rag/services/lexical.service.js';
+import { sparseVector } from '../../../rag/3-embedding/sparse-vector.js';
 import type { CitedSource } from '../../chat.type.js';
 import type { Source } from '../../../shared/ai.type.js';
 
@@ -14,10 +14,10 @@ export const READ_POLICY = 'Mình chưa tóm tắt được chắc chắn câu n
 
 /** Dòng trong mục khớp nhất với câu đã kết luận. Chỉ để tô sáng: không đủ giống thì không tô. */
 function matchingLine(sentence: string, lines: string[]): string | undefined {
-  const terms = lexicalVector(sentence).indices;
+  const terms = sparseVector(sentence).indices;
   let best: string | undefined, bestScore = 0;
   for (const line of lines) {
-    const words = new Set(lexicalVector(line).indices);
+    const words = new Set(sparseVector(line).indices);
     const shared = terms.filter(term => words.has(term)).length;
     const score = shared / Math.min(terms.length, words.size);
     if (shared >= 3 && score >= 0.5 && score > bestScore) { best = line; bestScore = score; }

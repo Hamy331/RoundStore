@@ -14,6 +14,7 @@ export async function stream(req: AuthRequest, res: Response) {
   const { requestId, message } = parse(messageBody, req.body);
 
   // 2. streamSse cung cấp hàm gửi sự kiện và tín hiệu hủy khi app ngắt kết nối.
+  // mở kết nối SSE 
   await streamSse(res, async (send, signal) => {
     // 3. Giao câu hỏi cho Service. Middleware xác thực đã gắn người dùng vào req.user.
     const reply = await service.send({

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { QdrantStore, qdrantConfig } from '../../../../../../src/features/ai/rag/repositories/qdrant.repository.js';
-import { lexicalVector, LEXICAL_VECTOR } from '../../../../../../src/features/ai/rag/services/lexical.service.js';
+import { QdrantStore, qdrantConfig } from '../../../../../../src/features/ai/rag/4-vector-store/qdrant.repository.js';
+import { sparseVector, LEXICAL_VECTOR } from '../../../../../../src/features/ai/rag/3-embedding/sparse-vector.js';
 
 const config = { endpoint: 'https://test.us-west-1-0.aws.cloud.qdrant.io:6333', key: 'test-secret', collection: 'restore_test' };
 const signal = () => AbortSignal.timeout(5000);
@@ -50,19 +50,19 @@ test('Qdrant upserts with acknowledgement and searches only the selected embeddi
       }
       assert.equal(body.prefetch[0].score_threshold, 0.55);
       assert.equal(body.prefetch[1].using, LEXICAL_VECTOR);
-      assert.deepEqual(body.prefetch[1].query, lexicalVector('tin nháp'));
+      assert.deepEqual(body.prefetch[1].query, sparseVector('tin nháp'));
       return Response.json({ result: { points: [{ id, score: 0.25, payload: { text: 'untrusted' } }] } });
     }
     assert.ok(String(url).includes('wait=true')); assert.ok(String(url).includes('ordering=strong'));
     if (options?.method === 'PUT') {
       assert.equal(body.points[0].vector[''].length, 768);
-      assert.deepEqual(body.points[0].vector[LEXICAL_VECTOR], lexicalVector('tin nháp'));
+      assert.deepEqual(body.points[0].vector[LEXICAL_VECTOR], sparseVector('tin nháp'));
       assert.equal(body.points[0].lexical, undefined);
     }
     return Response.json({ result: { status: 'completed' } });
   });
   const vector = Array(768).fill(0.1);
-  await store.upsert([{ id, vector, lexical: lexicalVector('tin nháp'), payload: { documentId: 'policy', generation: 'g', model: 'gemini-embedding-2', version: 'v', ordinal: 0 } }], signal());
+  await store.upsert([{ id, vector, lexical: sparseVector('tin nháp'), payload: { documentId: 'policy', generation: 'g', model: 'gemini-embedding-2', version: 'v', ordinal: 0 } }], signal());
   assert.deepEqual(await store.search(vector, 'gemini-embedding-2', 40, signal(), 'tin nháp'), [{ id, score: 0.25 }]);
   await store.remove([id], signal());
   const pending = new QdrantStore(config, async () => Response.json({ result: { status: 'acknowledged' } }));

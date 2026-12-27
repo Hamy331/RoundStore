@@ -9,8 +9,8 @@ import { searchArgs } from '../src/features/ai/chat/chat.validator.js';
 import { AppError } from '../src/common/errors/app-error.js';
 import { redact } from '../src/common/security/redaction.js';
 import { activeCategories } from '../src/features/ai/rag/repositories/category.repository.js';
-import { listingVectorStore } from '../src/features/ai/rag/repositories/listing-vector.repository.js';
-import { searchListings } from '../src/features/ai/rag/services/listings/listing-search.service.js';
+import { listingVectorStore } from '../src/features/ai/rag/4-vector-store/listing-vector.repository.js';
+import { searchListings } from '../src/features/ai/rag/5-retrieval/listings/search-listings.js';
 
 async function trace() {
   const message = process.argv.slice(2).join(' ') || 'Tìm laptop cho sinh viên dưới 10 triệu ở Hà Nội';

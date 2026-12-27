@@ -11,10 +11,11 @@ import { SCOPES } from '../../src/features/ai/chat/services/guards/input-guard.j
 import { send } from '../../src/features/ai/chat/services/chat.service.js';
 import { ToolSession } from '../../src/features/ai/chat/services/tools/chat-tools.js';
 import * as conversations from '../../src/features/ai/chat/repositories/chat.repository.js';
-import { indexDocument, retrieve } from '../../src/features/ai/rag/services/rag.service.js';
+import { indexDocument, retrieve } from '../../src/features/ai/rag/index.js';
 import type { AiProvider, Content } from '../../src/features/ai/shared/ai.type.js';
 import { MemoryVectorStore } from './support/vector-store.js';
-import { cleanupVectors } from '../../src/features/ai/rag/services/cleanup.service.js';
+import { cleanupVectors } from '../../src/features/ai/rag/4-vector-store/cleanup.js';
+import { sparseVector } from '../../src/features/ai/rag/3-embedding/sparse-vector.js';
 
 let api: ApiClient;
 let buyer: string, seller: string, admin: string;
@@ -197,6 +198,33 @@ test('RAG indexes real approved documents and excludes changed, inactive, delete
   assert.ok(await prisma.aiVectorDeletion.count() > 0);
   await cleanupVectors(store);
   assert.equal(store.points.size, 0);
+});
+
+test('document vectors keep chunk order and use the title only for embedding and keyword search', async () => {
+  const store = new MemoryVectorStore();
+  const embedded: string[] = [];
+  const provider: AiProvider = {
+    embeddingModel: 'test-embedding',
+    generate: async () => assert.fail('Indexing only needs embeddings'),
+    embed: async (text) => [embedded.push(text)],
+  };
+  const doc = await prisma.knowledgeDocument.create({ data: {
+    id: 'ai-test-chunks', title: 'Chính sách', indexedText: 'chinh sach',
+    content: '# Đăng tin\nKiểm tra thông tin.\n\n# Giao dịch\nKiểm tra hàng.',
+  } });
+  const result = await indexDocument('user-admin', doc.id, provider, store);
+  const chunks = await prisma.aiKnowledgeChunk.findMany({ where: { documentId: doc.id }, orderBy: { ordinal: 'asc' } });
+  assert.equal(chunks.length, 2);
+  assert.equal(store.points.size, 2);
+  assert.equal(embedded.length, 2);
+  for (const [ordinal, chunk] of chunks.entries()) {
+    assert.ok(!chunk.text.includes(doc.title));
+    assert.equal(embedded[ordinal], doc.title + '\n' + chunk.text);
+    assert.deepEqual(store.points.get(chunk.id), {
+      id: chunk.id, vector: [ordinal + 1], lexical: sparseVector(embedded[ordinal]),
+      payload: { documentId: doc.id, generation: result.generation, version: doc.updatedAt.toISOString(), ordinal, model: provider.embeddingModel },
+    });
+  }
 });
 
 test('Qdrant write failure never publishes SQL index; outbox retries cleanup without losing old generation', async () => {

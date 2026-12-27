@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CONDITION_FILTERS } from '../rag/services/listings/listing-condition.service.js';
+import { CONDITION_FILTERS } from '../rag/5-retrieval/listings/listing-condition.js';
 export const conversationId = z.string().uuid();
 export const messageBody = z.object({
   requestId: z.string().uuid(),

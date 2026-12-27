@@ -1,12 +1,14 @@
 import './support/env.js';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { test, before, after } from 'node:test';
 import { prisma } from '../../src/lib/prisma.js';
-import { resetDatabase, seedFixtures } from './support/database.js';
+import { resetDatabase, SAIGON, seedFixtures } from './support/database.js';
+import { RAG_CONFIG } from '../../src/features/ai/rag/rag.config.js';
 import { MemoryVectorStore } from './support/vector-store.js';
-import { syncListingIndex } from '../../src/features/ai/rag/services/listings/listing-index.service.js';
-import { searchListings } from '../../src/features/ai/rag/services/listings/listing-search.service.js';
-import { cleanupVectors } from '../../src/features/ai/rag/services/cleanup.service.js';
+import { syncListingIndex } from '../../src/features/ai/rag/events/listing-worker.js';
+import { searchListings } from '../../src/features/ai/rag/5-retrieval/listings/search-listings.js';
+import { cleanupVectors } from '../../src/features/ai/rag/4-vector-store/cleanup.js';
 import type { AiProvider } from '../../src/features/ai/shared/ai.type.js';
 
 before(async () => { resetDatabase(); await seedFixtures(); });
@@ -31,6 +33,10 @@ test('listing hybrid candidates are revalidated against SQL price, brand, catego
   // Không lọc danh mục con: tin phải có tên sản phẩm trong tiêu đề / thuộc tính, vector gần nghĩa thôi chưa đủ
   assert.deepEqual(await searchListings({ ...input, q: 'điện thoại chụp ảnh' }, provider, signal(), store), []);
   const index = await prisma.aiListingIndex.findUniqueOrThrow({ where: { listingId: 'listing-1' } });
+  assert.deepEqual(store.points.get(index.pointId)?.payload, {
+    documentId: 'listing-1', generation: index.pointId, version: index.sourceHash, ordinal: 0,
+    model: provider.embeddingModel, price: 4000000, categoryId: 'furniture',
+  });
   await prisma.listing.update({ where: { id: 'listing-1' }, data: { viewCount: { increment: 1 } } });
   assert.equal((await prisma.aiListingIndex.findUniqueOrThrow({ where: { listingId: 'listing-1' } })).pointId, index.pointId);
   await prisma.listing.update({ where: { id: 'listing-1' }, data: { price: 7000000 } });
@@ -44,6 +50,8 @@ test('listing hybrid candidates are revalidated against SQL price, brand, catego
 
 test('an area the user names keeps only listings in that province', async () => {
   const store = new MemoryVectorStore();
+  // Mở khóa người bán sẽ index lại cả ba tin. Đặt lại tin thứ ba đã đổi thành iPhone ở test trên.
+  await prisma.listing.update({ where: { id: 'listing-3' }, data: { title: 'Đèn bàn học cũ', attributes: {} } });
   await prisma.listing.update({ where: { id: 'listing-1' }, data: { title: 'iPhone 13', price: 8000000, attributes: { brand: 'Apple' } } });
   await prisma.listing.update({ where: { id: 'listing-2' }, data: { title: 'iPhone 13 Pro', price: 9000000, attributes: { brand: 'Apple' },
     location: { provinceCode: '01', wardCode: '00166', province: { name: 'Hà Nội' }, ward: { name: 'Cầu Giấy' } } } });
@@ -63,8 +71,11 @@ test('failed writes never publish and changed/hidden/deleted listings queue vect
   store.failUpsert = true;
   await assert.rejects(syncListingIndex(provider, store));
   assert.equal(await prisma.aiListingIndex.count(), 0);
+  const [unpublishedId] = store.points.keys();
+  assert.ok(unpublishedId);
   store.failUpsert = false;
   await syncListingIndex(provider, store);
+  assert.equal(store.points.has(unpublishedId), false);
   await prisma.listing.update({ where: { id: 'listing-1' }, data: { status: 'HIDDEN' } });
   assert.ok(!(await searchListings({ q: 'phone' }, provider, signal(), store)).some((row) => row.id === 'listing-1'));
   const point = await prisma.aiListingIndex.findUniqueOrThrow({ where: { listingId: 'listing-2' } });
@@ -72,4 +83,36 @@ test('failed writes never publish and changed/hidden/deleted listings queue vect
   assert.ok(await prisma.aiVectorDeletion.findUnique({ where: { pointId_collection: { pointId: point.pointId, collection: store.collection } } }));
   await cleanupVectors(store);
   assert.equal(store.points.has(point.pointId), false);
+});
+
+test('ưu tiên tin khớp ở trang sau và giữ thứ tự RRF của các tin liên quan', async () => {
+  const store = new MemoryVectorStore();
+  const { search, ranking } = RAG_CONFIG;
+  const related = Array.from({ length: ranking.topK }, (_, i) => 'related-' + i);
+  await prisma.listing.createMany({
+    data: ['exact', ...related].map((id) => ({
+      id, ownerId: 'user-seller', categoryId: 'furniture', price: 1200000,
+      title: id === 'exact' ? 'Ghế tre' : 'Ghế gỗ', description: 'Ghế làm việc',
+      condition: 'USED_GOOD' as const, status: 'AVAILABLE' as const, images: [], location: SAIGON,
+      publishedAt: new Date(),
+    })),
+  });
+  await syncListingIndex(provider, store);
+  const ids = new Map([...store.points.values()].map(p => [p.payload.documentId, p.id]));
+  // Trang đầu đủ tin liên quan, xen lẫn các ID đã mất trong SQL. Tin khớp nằm ở trang sau.
+  const order = [...related].reverse();
+  const firstPage = Array.from({ length: search.pageSize }, (_, i) => ids.get(order[i]) ?? randomUUID());
+  const offsets: number[] = [];
+  store.search = async (_vector, _model, offset) => {
+    offsets.push(offset);
+    const page = offset === 0 ? firstPage : [ids.get('exact')!];
+    return page.map(id => ({ id, score: 0.9 }));
+  };
+
+  const rows = await searchListings({ q: 'Ghế tre' }, provider, signal(), store);
+  assert.deepEqual(offsets, [0, search.pageSize]);
+  assert.deepEqual(rows.map(row => [row.id, row.match]), [
+    ['exact', 'exact'],
+    ...order.slice(0, ranking.topK - 1).map(id => [id, 'related']),
+  ]);
 });
