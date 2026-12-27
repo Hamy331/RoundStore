@@ -8,8 +8,6 @@ export type Part = {
 export type Content = { role: 'user' | 'model'; parts: Part[] };
 export type Declaration = { name: string; description: string; parametersJsonSchema: unknown };
 export interface AiProvider {
-  /** true: đúng cả câu. false: không dùng được. Mảng số: thứ tự (từ 1) các dòng có chữ không khớp dữ liệu. */
-  verifyGrounding?(input: { question: string; answer: string; evidence: unknown }, signal: AbortSignal): Promise<boolean | number[]>;
   /** AUTO cho Gemini chọn, ANY yêu cầu tra cứu lại, NONE chỉ tổng hợp. */
   generate(contents: Content[], declarations: Declaration[], signal: AbortSignal, mode?: 'AUTO' | 'ANY' | 'NONE'): Promise<Content>;
   embed(text: string, signal: AbortSignal): Promise<number[]>;

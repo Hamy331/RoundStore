@@ -35,6 +35,9 @@ test('thẻ tin có ảnh bìa, tình trạng và thông số đã đổi nhãn,
   };
   assert.deepEqual(highlights(listing, metadata), ['Hết bảo hành', 'Dung lượng: 128 GB', 'Tình trạng pin: 89%']);
   assert.deepEqual(highlights({ ...listing, title: 'iPhone 13 Pro 128GB' }, metadata), ['Hết bảo hành', 'Tình trạng pin: 89%']);
+  assert.deepEqual(highlights({ title: 'Bộ sách', attributes: { quantity: 2 } }, {
+    attributes: [{ key: 'quantity', type: 'number', label: { vi: 'Số lượng' }, unit: { vi: 'cuốn', en: 'books' } }],
+  }), ['Số lượng: 2 cuốn']);
   const card = toCard(listing, metadata);
   assert.equal(card.image, 'a.jpg');
   assert.equal(card.condition, 'LIKE_NEW');

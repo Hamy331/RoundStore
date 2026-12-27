@@ -1,6 +1,7 @@
 import { AppError } from '../../../../common/errors/app-error.js';
 import type { AssistantEvent, AssistantReply } from '../chat.type.js';
-import type { AiProvider } from '../../shared/ai.type.js';
+import { RAG_CONFIG } from '../../rag/rag.config.js';
+import type { AiProvider, ListingCard, Source } from '../../shared/ai.type.js';
 import * as repository from '../repositories/chat.repository.js';
 import { configuredProvider } from '../../shared/gemini.provider.js';
 import { runConversation } from './conversation/chat-conversation.js';
@@ -46,16 +47,8 @@ export async function send(input: SendMessageInput): Promise<AssistantReply> {
       execute: (name, args, keywordOnly) => session.execute(name, args, keywordOnly),
     });
 
-    // 4. Chỉ gắn thẻ và nguồn cho câu trả lời đã qua kiểm chứng.
-    const reply: AssistantReply = result.local
-      ? { text: result.text, listings: [], sources: [], ...(result.suggestions && { suggestions: result.suggestions }) }
-      : { ...session.reply, ...citeSources(result.text, session.knowledge) };
-    if (!result.local && result.state.intent === 'shopping' && session.searched) {
-      reply.suggestions = searchReply(result.state.slots, reply.listings).suggestions;
-    }
-    if (!result.local && session.keywordFallback) {
-      reply.text = (KEYWORD_SEARCH_NOTICE + '\n' + reply.text).slice(0, 8000);
-    }
+    // 4. Dùng đúng kết quả đã lọc mà Gemini và bộ nhớ nhận được.
+    const reply = buildReply(result);
 
     // 5. finish() che dữ liệu nhạy cảm rồi lưu và trả cùng một bản cho SSE.
     signal.throwIfAborted();
@@ -64,6 +57,42 @@ export async function send(input: SendMessageInput): Promise<AssistantReply> {
     // Lỗi khi xử lý hoặc ghi dữ liệu đều phải giải phóng đúng lượt này.
     return handleConversationError(prepared.conversationId, prepared.lease, error);
   }
+}
+
+/** Chỉ gửi thẻ công khai và tài liệu được dẫn. Lượt từ chối hoặc hỏi lại có evidence rỗng. */
+function buildReply(result: Awaited<ReturnType<typeof runConversation>>): AssistantReply {
+  const sources = new Map<string, Source>();
+  let listings: ListingCard[] = [];
+  let searched = false;
+  let keywordFallback = false;
+  for (const { tool, data } of result.evidence) {
+    if (tool === 'search_knowledge') {
+      for (const source of (data as { sources: Source[] }).sources) sources.set(source.id, source);
+    } else if (tool === 'search_listings') {
+      const search = data as { items: ListingCard[]; mode: string };
+      listings = search.items;
+      searched = true;
+      keywordFallback ||= search.mode === 'keyword';
+    } else if (tool === 'listing_details') {
+      const { items } = data as { items: ListingCard[] };
+      // Bỏ mô tả và thuộc tính thô khi chuyển dữ liệu chi tiết về thẻ trên app.
+      for (const { id, title, price, areaLabel, condition, isFree, image, highlights } of items) {
+        listings = listings.filter(card => card.id !== id);
+        listings.push({ id, title, price, areaLabel, condition, isFree, image, highlights });
+      }
+      listings = listings.slice(-Math.max(RAG_CONFIG.ranking.topK, items.length));
+    } else if (tool === 'my_seller_insights') {
+      const { top } = data as { top: ListingCard[] };
+      listings = top.slice(0, 5).map(({ id, title, price }) => ({ id, title, price, areaLabel: '' }));
+    }
+  }
+  const reply = citeSources(result.text, [...sources.values()]);
+  if (keywordFallback && !reply.text.startsWith(KEYWORD_SEARCH_NOTICE)) {
+    reply.text = (KEYWORD_SEARCH_NOTICE + '\n' + reply.text).slice(0, 8000);
+  }
+  const suggestions = result.suggestions ?? (searched && result.state.intent === 'shopping'
+    ? searchReply(result.state.slots, listings).suggestions : undefined);
+  return { ...reply, listings, ...(suggestions && { suggestions }) };
 }
 
 async function prepareConversation(input: SendMessageInput) {

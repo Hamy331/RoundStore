@@ -3,7 +3,7 @@ import { foldVietnamese } from '../../../../../common/text/vietnamese.js';
 import type { ListingCard } from '../../../shared/ai.type.js';
 
 type Label = string | { vi?: string } | undefined;
-type Attribute = { key: string; type?: string; label?: Label; unit?: string | null; options?: { value: string; label?: Label }[] };
+type Attribute = { key: string; type?: string; label?: Label; unit?: Label | null; options?: { value: string; label?: Label }[] };
 type CardSource = {
   id: string; title: string; price: string; areaLabel: string; images?: string[] | null; condition?: string | null; isFree?: boolean;
   subcategoryId?: string | null; categoryId?: string | null; attributes?: unknown; match?: 'exact' | 'related';
@@ -21,10 +21,12 @@ export function attributeLines(attributes: unknown, metadata: unknown, subcatego
     const raw = values[attribute.key];
     if (raw === undefined || raw === null || raw === '' || raw === false || raw === 'other') continue;
     const name = text(attribute.label) ?? attribute.key;
+    // Đơn vị trong danh mục có thể là chuỗi hoặc nhãn đa ngôn ngữ như { vi: 'cuốn', en: 'books' }.
+    const unit = text(attribute.unit ?? undefined);
     const option = (value: unknown) => text(attribute.options?.find((item) => item.value === value)?.label) ?? String(value);
     const value = attribute.type === 'boolean' ? (raw === true ? name : '')
       : Array.isArray(raw) ? raw.filter((item) => item !== 'other').map(option).join(', ')
-      : attribute.type === 'number' && attribute.unit ? `${raw}${attribute.unit === '%' ? '%' : ` ${attribute.unit}`}`
+      : attribute.type === 'number' && unit ? `${raw}${unit === '%' ? '%' : ` ${unit}`}`
       : option(raw);
     if (!value) continue;
     lines.push({ key: attribute.key, text: attribute.type === 'boolean' || foldVietnamese(value).includes(foldVietnamese(name)) ? value : `${name}: ${value}` });
