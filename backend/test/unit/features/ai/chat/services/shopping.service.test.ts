@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { coreTerms, termMatch } from '../../../../../../src/features/ai/rag/services/listings/listing-source.service.js';
-import { highlights, toCard } from '../../../../../../src/features/ai/rag/services/listings/listing-card.service.js';
+import { coreTerms, termMatch } from '../../../../../../src/features/ai/rag/5-retrieval/listings/listing-match.js';
+import { highlights, toCard } from '../../../../../../src/features/ai/rag/5-retrieval/listings/listing-card.js';
 import { detailsReply, money, searchReply, prepareSearch } from '../../../../../../src/features/ai/chat/services/tools/shopping.service.js';
 import { emptyState } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
 import type { ListingCard } from '../../../../../../src/features/ai/shared/ai.type.js';

@@ -16,15 +16,39 @@ class CitedText extends StatelessWidget {
   final List<KnowledgeSource> sources;
 
   static final _number = RegExp(r' ?\[(\d+)\]');
+  static final _bold = RegExp(r'\*\*([^*\r\n]+)\*\*');
 
   @override
   Widget build(BuildContext context) {
+    // Tin cũ có thể chứa **chữ đậm**. Vẫn cho mở nguồn bên trong phần đậm.
     final spans = <InlineSpan>[];
     var end = 0;
-    for (final match in _number.allMatches(text)) {
-      final number = int.parse(match[1]!);
-      if (number < 1 || number > sources.length) continue;
-      spans.add(TextSpan(text: text.substring(end, match.start)));
+    for (final match in _bold.allMatches(text)) {
+      spans.addAll(_withSources(context, text.substring(end, match.start)));
+      spans.add(
+        TextSpan(
+          style: const TextStyle(fontWeight: FontWeight.w600),
+          children: _withSources(context, match[1]!),
+        ),
+      );
+      end = match.end;
+    }
+    if (end == 0 && (sources.isEmpty || !_number.hasMatch(text))) {
+      return SelectableText(text);
+    }
+    spans.addAll(_withSources(context, text.substring(end)));
+    return SelectionArea(child: Text.rich(TextSpan(children: spans)));
+  }
+
+  List<InlineSpan> _withSources(BuildContext context, String value) {
+    final spans = <InlineSpan>[];
+    var end = 0;
+    for (final match in _number.allMatches(value)) {
+      final number = int.tryParse(match[1]!);
+      if (number == null || number < 1 || number > sources.length) continue;
+      if (end < match.start) {
+        spans.add(TextSpan(text: value.substring(end, match.start)));
+      }
       spans.add(
         WidgetSpan(
           alignment: PlaceholderAlignment.middle,
@@ -45,9 +69,8 @@ class CitedText extends StatelessWidget {
       );
       end = match.end;
     }
-    if (spans.isEmpty) return SelectableText(text);
-    spans.add(TextSpan(text: text.substring(end)));
-    return SelectionArea(child: Text.rich(TextSpan(children: spans)));
+    if (end < value.length) spans.add(TextSpan(text: value.substring(end)));
+    return spans;
   }
 }
 

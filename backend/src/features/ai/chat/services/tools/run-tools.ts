@@ -114,12 +114,14 @@ export async function runTools(calls: Call[], ctx: ToolContext, options: { messa
       const stage = stages[call.name];
       if (stage) ctx.emit?.({ type: 'status', stage });
 
-      // Đặt breakpoint tại đây để xem tham số thật trước khi sang chat-tools.ts.
+      // Đặt breakpoint ở đây để xem tên tool (call.name) và tham số đã kiểm tra (plan.args).
+      // ctx.execute() là hàm do chat.service.ts truyền vào để gọi ToolSession.execute() trong chat-tools.ts.
       const raw = await ctx.execute(call.name, plan.args, options.keywordOnly);
       ctx.signal.throwIfAborted();
       const data = cleanResult(raw);
       rememberTool(ctx.state, call.name, data, plan.slots);
       const result = { tool: call.name, data };
+      // Lưu vào mảng evidence dùng chung với runConversation() để guardedAnswer() kiểm tra sau đó.
       ctx.evidence.push(result);
       if (missingEvidence([call.name], [result])) emptyCalls.add(key);
       // Gemini chỉ dẫn mã đoạn. Giữ documentId trong evidence để app gom các đoạn cùng tài liệu.

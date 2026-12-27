@@ -130,7 +130,7 @@ export async function finish(
     await tx.aiTurn.create({
       data: { conversationId: id, requestId, input: safe.input, response: json(safe.response), contents: json(safe.contents) },
     });
-    return safe.response;
+    return safe.response; // repository trả về cho service, service trả về cho controller, controller trả về cho app.
   });
 }
 

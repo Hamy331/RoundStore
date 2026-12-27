@@ -49,7 +49,11 @@ final _reply = AssistantReply.fromJson({
   ],
 });
 
-Future<GoRouter> _pump(WidgetTester tester, Size size) async {
+Future<GoRouter> _pump(
+  WidgetTester tester,
+  Size size, {
+  AssistantReply? reply,
+}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -61,7 +65,7 @@ Future<GoRouter> _pump(WidgetTester tester, Size size) async {
         builder: (_, _) => Scaffold(
           body: ListView(
             padding: const EdgeInsets.all(16),
-            children: [AssistantAnswer(reply: _reply, latest: true)],
+            children: [AssistantAnswer(reply: reply ?? _reply, latest: true)],
           ),
         ),
       ),
@@ -139,6 +143,37 @@ void main() {
     ];
     expect(isQuoted('Đẩy tin 3 ngày 55.000 24.000', price), isTrue);
     expect(isQuoted('Đẩy tin 7 ngày 119.000 54.000', price), isFalse);
+  });
+
+  testWidgets('bold labels keep citations tappable inside and outside', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      const Size(390, 844),
+      reply: AssistantReply(
+        text:
+            '**Hoàn xu:** Tin bị gỡ vì vi phạm thì không được hoàn xu. [1]\n'
+            '**Bạn có thể khiếu nại. [2]**',
+        sources: _reply.sources,
+      ),
+    );
+    expect(find.bySemanticsLabel('Xem nguồn 1'), findsOneWidget);
+    expect(find.bySemanticsLabel('Xem nguồn 2'), findsOneWidget);
+    expect(find.textContaining('**', findRichText: true), findsNothing);
+    final answer = tester.widget<Text>(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Text &&
+            (w.textSpan?.toPlainText().startsWith('Hoàn xu:') ?? false),
+      ),
+    );
+    final heading = (answer.textSpan! as TextSpan).children!.first;
+    expect(heading.toPlainText(), 'Hoàn xu:');
+    expect(heading.style?.fontWeight, FontWeight.w600);
+    await tester.tap(find.bySemanticsLabel('Xem nguồn 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Gửi khiếu nại trong app.'), findsOneWidget);
   });
 
   testWidgets('phone: a source opens the cited section, then the policy', (

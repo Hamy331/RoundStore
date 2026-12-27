@@ -1,17 +1,39 @@
-import { RAG_CONFIG } from '../../rag.config.js';
+import { RAG_CONFIG } from '../rag.config.js';
 
 const { maxChunkSize, maxChunks, overlap } = RAG_CONFIG.chunking;
 
 /** Một mục của tài liệu. heading rỗng khi phần chữ đó không có đề mục. */
 export type Section = { heading: string; body: string };
 
-/** Đề mục là dòng ngắn đứng đầu một khối (sau dòng trống), không phải gạch đầu dòng hay câu trọn vẹn. */
-function headingOf(line: string): string | undefined {
-  // Tiêu đề quá dài sẽ được xử lý như văn bản để vẫn còn chỗ cho nội dung mới.
-  if (line.length + 3 + overlap >= maxChunkSize) return undefined;
-  const markdown = line.match(/^#{1,6}\s+(.+)$/)?.[1];
-  if (markdown) return markdown.trim();
-  return line.length <= 120 && !/^[-*•\d]/.test(line) && !/[.:;,!?}\]]$/.test(line) ? line : undefined;
+/** Tính tiêu đề vào giới hạn độ dài, nhưng chỉ lặp phần thân trong cùng một mục. */
+export function chunkText(title: string, content: string): string[] {
+  const sections = splitSections(title, content).map(({ heading, body }) => {
+    const prefix = heading ? `# ${heading}\n` : '';
+    return splitBody(body, maxChunkSize - prefix.length).map(part => prefix + part);
+  });
+  const chunks = sections.flat();
+  if (chunks.length <= maxChunks) return chunks;
+
+  // Khi có quá nhiều mục nhỏ, ghép các mục ngắn liền kề. Giữ nguyên các mục dài đã chia.
+  const packed: string[] = [];
+  let group = '';
+  for (const parts of sections) {
+    if (parts.length === 1) {
+      const item = parts[0].replace(/^# /, '');
+      if (group && group.length + 2 + item.length <= maxChunkSize) {
+        group += '\n\n' + item;
+        continue;
+      }
+      if (group) packed.push(group);
+      group = item;
+    } else {
+      if (group) packed.push(group);
+      group = '';
+      packed.push(...parts);
+    }
+  }
+  if (group) packed.push(group);
+  return packed;
 }
 
 function splitSections(title: string, content: string): Section[] {
@@ -46,6 +68,15 @@ function splitSections(title: string, content: string): Section[] {
   });
 }
 
+/** Đề mục là dòng ngắn đứng đầu một khối (sau dòng trống), không phải gạch đầu dòng hay câu trọn vẹn. */
+function headingOf(line: string): string | undefined {
+  // Tiêu đề quá dài sẽ được xử lý như văn bản để vẫn còn chỗ cho nội dung mới.
+  if (line.length + 3 + overlap >= maxChunkSize) return undefined;
+  const markdown = line.match(/^#{1,6}\s+(.+)$/)?.[1];
+  if (markdown) return markdown.trim();
+  return line.length <= 120 && !/^[-*•\d]/.test(line) && !/[.:;,!?}\]]$/.test(line) ? line : undefined;
+}
+
 /** Ưu tiên cuối dòng, cuối câu rồi khoảng trắng. Đoạn sau lùi lại overlap ký tự. */
 function splitBody(body: string, limit: number): string[] {
   const parts: string[] = [];
@@ -65,37 +96,6 @@ function splitBody(body: string, limit: number): string[] {
   }
   if (start < text.length) parts.push(text.slice(start));
   return parts;
-}
-
-/** Tính tiêu đề vào giới hạn độ dài, nhưng chỉ lặp phần thân trong cùng một mục. */
-export function chunkText(title: string, content: string): string[] {
-  const sections = splitSections(title, content).map(({ heading, body }) => {
-    const prefix = heading ? `# ${heading}\n` : '';
-    return splitBody(body, maxChunkSize - prefix.length).map(part => prefix + part);
-  });
-  const chunks = sections.flat();
-  if (chunks.length <= maxChunks) return chunks;
-
-  // Khi có quá nhiều mục nhỏ, ghép các mục ngắn liền kề. Giữ nguyên các mục dài đã chia.
-  const packed: string[] = [];
-  let group = '';
-  for (const parts of sections) {
-    if (parts.length === 1) {
-      const item = parts[0].replace(/^# /, '');
-      if (group && group.length + 2 + item.length <= maxChunkSize) {
-        group += '\n\n' + item;
-        continue;
-      }
-      if (group) packed.push(group);
-      group = item;
-    } else {
-      if (group) packed.push(group);
-      group = '';
-      packed.push(...parts);
-    }
-  }
-  if (group) packed.push(group);
-  return packed;
 }
 
 /** Đọc lại đề mục và nội dung từ một đoạn đã lưu. Đoạn lập chỉ mục trước đây không có đề mục. */

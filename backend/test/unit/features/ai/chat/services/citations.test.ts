@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { guardedAnswer } from '../../../../../../src/features/ai/chat/services/guards/reply-guard.js';
 import { citeSources, READ_POLICY } from '../../../../../../src/features/ai/chat/services/response/citations.js';
 import type { Source } from '../../../../../../src/features/ai/shared/ai.type.js';
 
@@ -11,6 +12,18 @@ const refund: Source = { id: 'a', documentId: 'points', title: 'Xu', section: 'K
 const topUp: Source = { id: 'b', documentId: 'points', title: 'Xu', section: 'Nạp xu', text: '- Xu không đổi lại thành tiền.' };
 const reports: Source = { id: 'c', documentId: 'reports', title: 'Báo cáo', section: 'Khiếu nại', text: '- Bạn được khiếu nại mỗi quyết định một lần.' };
 const found = [topUp, refund, reports];
+
+test('diễn đạt nhiều chi tiết cùng nguồn trong một câu, vẫn kiểm tra mã nguồn và số liệu', () => {
+  const evidence = [{ tool: 'search_knowledge', data: { sources: found } }];
+  const answer = 'Nếu tin của bạn bị gỡ vì vi phạm, bạn sẽ không được hoàn xu Đẩy tin và Spotlight, còn thời gian quảng bá vẫn tính tiếp [nguồn:a].';
+  const safe = guardedAnswer(answer, evidence);
+  assert.equal(safe, answer);
+  const { text, sources } = citeSources(safe, found);
+  assert.equal(text, answer.replace(' [nguồn:a].', '. [1]'));
+  assert.deepEqual(sources.map(s => s.sections.map(section => section.title)), [['Khi nào được hoàn xu']]);
+  assert.equal(guardedAnswer(answer.replace('nguồn:a', 'nguồn:fake'), evidence), READ_POLICY);
+  assert.equal(guardedAnswer(answer.replace('tính tiếp', 'tính tiếp 99 ngày'), evidence), READ_POLICY);
+});
 
 test('source codes become numbers after the punctuation and only cited sections are listed', () => {
   const { text, sources } = citeSources(

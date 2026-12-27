@@ -23,10 +23,13 @@ export async function runConversation(input: ConversationInput): Promise<Convers
     const { text, suggestions } = result.reply;
     return { state: result.state, text, suggestions, evidence: [], local: true, contents: [turn[0], { role: 'model', parts: [{ text }] }] };
   }
+
+  // 1. Kiểm tra đầu vào trong input-guard.ts. Nếu trả lời được ngay thì dừng ở đây, chưa gọi Gemini.
   const direct = localDecision(previous, message);
   if (direct) return local(direct);
 
-  // 1. Ngữ cảnh chỉ gửi cho Gemini, không lưu lặp danh mục và bộ lọc vào từng lượt.
+  // 2. Gọi loadContext() do chat.service.ts truyền vào để lấy lịch sử hội thoại và danh mục sản phẩm.
+  // Chỉ gửi ngữ cảnh cho Gemini, không lưu lặp danh mục và bộ lọc vào từng lượt.
   const loaded = await input.loadContext?.();
   const history = redactValue(loaded?.history ?? input.history ?? []);
   const catalog = loaded?.catalog ?? input.catalog;
@@ -37,7 +40,9 @@ export async function runConversation(input: ConversationInput): Promise<Convers
   }
   const evidence: Evidence[] = [];
   const context: ToolContext = { declarations, execute: input.execute, signal, emit, state, catalog, evidence };
-  // Cả câu theo mẫu và câu Gemini viết đều lưu cùng dữ liệu đã lọc của lượt này.
+
+  // 10. Đây là khai báo hàm. Khi gặp return finish(...), đóng gói câu trả lời và dữ liệu đã lọc
+  // rồi trả về chat.service.ts để buildReply() gắn thẻ tin và nguồn trước khi lưu.
   function finish(answer: string, suggestions?: string[]): ConversationResult {
     signal.throwIfAborted();
     const text = ownAccount(answer, evidence);
@@ -45,19 +50,25 @@ export async function runConversation(input: ConversationInput): Promise<Convers
     return { state, text, suggestions, evidence, contents: redactValue(turn) };
   }
 
+  // 3. Mỗi vòng gọi Gemini một lần. Tối đa 4 vòng và tổng cộng 6 yêu cầu gọi tool trong một lượt.
   let callCount = 0;
   for (let round = 0; round < 4; round++) {
     signal.throwIfAborted();
     emit?.({ type: 'status', stage: 'thinking' });
 
-    // 2. Không tra lại nguồn đã trả rỗng trong lượt này. Vẫn cho phép lấy dữ liệu từ nguồn khác.
+    // Từ vòng sau, turn.slice(1) chứa các yêu cầu và kết quả tool của những vòng trước.
     const contents = [...history, question, ...turn.slice(1)];
+    // Bỏ các tool đã trả rỗng. Gemini vẫn có thể tra nguồn khác.
     const empty = emptyTools(evidence);
     const available = declarations.filter(tool => !empty.has(tool.name));
+    // AUTO cho Gemini tự quyết định có gọi tool hay không, ANY buộc chọn tool, NONE chỉ cho trả lời.
     const mode = round === 3 || callCount >= 6 || !available.length ? 'NONE' : round > 0 && !callCount ? 'ANY' : 'AUTO';
     let answer: Content;
     try {
-      answer = await provider.generate(contents, available.length ? available : declarations, signal, mode);
+      // 4. Gửi ngữ cảnh và danh sách tool cho Gemini.
+      // Gemini dựa vào câu hỏi, chat-system.md và mô tả tool trong chat-tools.ts để chọn tool.
+      // Ctrl + F12 trên generate để xem cách gửi danh sách tool cho Gemini.
+      answer = await provider.generate(contents, available.length ? available : declarations, signal, mode); // đi vào GeminiProvider.generate()
     } catch (error) {
       if (!isProviderRateLimit(error)) throw error;
       const text = await handleRateLimit(context, round, message);
@@ -70,32 +81,41 @@ export async function runConversation(input: ConversationInput): Promise<Convers
     if (redirect === 'unclear' && empty.size) return finish(guardedAnswer('', evidence, message));
     if (redirect) return local(redirectDecision(previous, redirect));
 
-    // 3. Chạy đúng các hàm Gemini đề nghị, rồi gửi lại functionResponse ở vòng sau.
+    // 5. Tách các functionCall để biết Gemini muốn gọi tool nào và với tham số gì.
+    // Đặt breakpoint ở if bên dưới để xem tên và tham số trong calls.
+    // Ví dụ khi hỏi về hoàn xu, calls[0].name có thể là 'search_knowledge', args chứa câu truy vấn.
+    // Nếu calls rỗng, bỏ qua khối if và đi tiếp đến bước 9.
     const calls = answer.parts.flatMap(part => part.functionCall ? [part.functionCall] : []);
     if (calls.length) {
       // Nếu mô hình vẫn yêu cầu đúng các nguồn đã hết dữ liệu, kết thúc ngay bằng dữ liệu sẵn có.
       if (calls.every(call => empty.has(call.name))) return finish(guardedAnswer('', evidence, message));
       callCount += calls.length;
       if (callCount > 6 || mode === 'NONE') throw new AppError(503, 'AI_TOOL_LIMIT', 'Yêu cầu cần quá nhiều thao tác. Bạn thử chia nhỏ câu hỏi nhé.');
-      // Chỉ trả bằng mẫu khi cả lượt có đúng một lời gọi tool.
-      const tools = await runTools(calls, context, { message: callCount === 1 ? message : undefined });
+      // 6. Backend gọi runTools() trong run-tools.ts để kiểm tra tham số rồi chạy từng tool.
+      // Theo run-tools.ts → ctx.execute() → ToolSession.execute() trong chat-tools.ts.
+      // runTools() thêm dữ liệu đã lọc vào context.evidence, cũng là mảng evidence ở trên.
+      const tools = await runTools(calls, context, { message: callCount === 1 ? message : undefined }); // bắt đầu gọi tool 
       if (tools === 'budget') {
         const reply = { text: 'Bạn muốn tìm trong khoảng ngân sách nào? Bạn có thể nói “không giới hạn” hoặc “tìm luôn”.', listings: [], sources: [] };
         return local({ state, reply });
       }
+      // 7. Ghi cả yêu cầu của Gemini (functionCall) và kết quả từ backend (functionResponse) vào turn.
       turn.push(answer, { role: 'user', parts: tools.parts });
+      // Nếu backend đã có câu trả lời theo mẫu, chuyển thẳng đến bước 10 và bỏ qua guardedAnswer().
       if (tools.reply) return finish(tools.reply.text, tools.reply.suggestions);
+      // 8. Quay lại đầu vòng for để Gemini đọc kết quả tool và trả lời hoặc tra cứu tiếp.
       continue;
     }
 
-    // 4. Không dùng lịch sử làm bằng chứng. Thử lại một lần nếu model trả lời suông.
+    // 9. Gemini trả văn bản. Nếu chưa gọi tool mà câu hỏi cần tra cứu, cho thử lại một lần.
     if (!text || text.length > 8000) throw new AppError(503, 'AI_NO_ANSWER', 'AI chưa tạo được câu trả lời đầy đủ.');
     if (!callCount) {
       if (round === 0 && (previous.pending || needsLookup(message, text))) continue;
       if (round === 0) return local(redirectDecision(previous, 'unclear'));
       return local({ state, reply: { text: NO_EVIDENCE, listings: [], sources: [] } });
     }
-    return finish(guardedAnswer(text, evidence, message));
+    // guardedAnswer() trong reply-guard.ts kiểm tra câu trả lời dựa trên dữ liệu của lượt này.
+    return finish(guardedAnswer(text, evidence, message)); // trả về kết quả cuối cùng cho chat.service.ts dòng 39, nơi gắn nguồn và lưu lịch sử.
   }
   throw new AppError(503, 'AI_TOOL_LIMIT', 'AI chưa hoàn thành yêu cầu.');
 }
@@ -109,6 +129,7 @@ async function handleRateLimit(context: ToolContext, round: number, message: str
   const args = fallbackSearch(context.state, message);
   if (!args) return;
 
+  // Riêng nhánh dự phòng khi Gemini bị giới hạn, backend tự chọn search_listings để tìm theo từ khóa.
   await runTools([{ name: 'search_listings', args }], context, { keywordOnly: true });
   const items = (context.evidence[0]?.data as { items?: ListingCard[] } | undefined)?.items;
   if (!items) return;

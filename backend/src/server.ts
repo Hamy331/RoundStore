@@ -10,7 +10,7 @@ import { startWalletReminderJob } from './jobs/wallet-reminder.job.js';
 import { startTradeJob } from './jobs/trade.job.js';
 
 import { startRagCleanupJob } from './jobs/rag-cleanup.job.js';
-import { startListingAiIndexJob } from './jobs/listing-ai-index.job.js';
+import { startListingIndexWorker } from './features/ai/rag/events/listing-index.listener.js';
 import { startListingAiReviewJob } from './jobs/listing-ai-review.job.js';
 import { startFeedVideoCleanupJob } from './jobs/feed-video-cleanup.job.js';
 import { startBannedTermsJob } from './features/listings/index.js';
@@ -22,7 +22,7 @@ startNotificationPushJob();
 startWalletReminderJob();
 startTradeJob();
 startRagCleanupJob();
-startListingAiIndexJob();
+startListingIndexWorker();
 startListingAiReviewJob();
 startFeedVideoCleanupJob();
 startBannedTermsJob();

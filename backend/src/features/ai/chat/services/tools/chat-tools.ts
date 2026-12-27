@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { AppError } from '../../../../../common/errors/app-error.js';
 import { parse } from '../../../../../common/validation/schemas.js';
-import { keywordListings, retrieve, searchListings, type FoundListing } from '../../../rag/services/rag.service.js';
+import { keywordListings, retrieve, searchListings, type FoundListing } from '../../../rag/index.js';
 import { isProviderRateLimit } from '../response/rate-limit-fallback.js';
 import { findVisible } from '../../../../listings/repositories/listing.repository.js';
 import { toListingDto } from '../../../../listings/listing.dto.js';
@@ -17,7 +17,7 @@ import { postingQuota } from '../../../../listings/services/posting-quota.servic
 import { prisma } from '../../../../../lib/prisma.js';
 import { assertProfessional, professionalOf } from '../../../../commerce/services/professional.service.js';
 import { categoryMetadata } from '../../../rag/repositories/category.repository.js';
-import { attributeLines, toCard } from '../../../rag/services/listings/listing-card.service.js';
+import { attributeLines, toCard } from '../../../rag/5-retrieval/listings/listing-card.js';
 
 // 1. Thêm tool tại đây. Schema ở chat.validator.ts dùng chung cho Gemini và bước kiểm tra đầu vào.
 const definitions = [
@@ -66,6 +66,8 @@ export class ToolSession {
 
   async execute(name: string, args: unknown, keywordOnly = false) {
     this.signal.throwIfAborted();
+    // Backend đối chiếu tên tool với các case được phép rồi gọi hàm tương ứng.
+    // Ví dụ 'search_knowledge' → searchKnowledgeTool() → retrieve() → trả dữ liệu về runTools().
     switch (name) {
       case 'search_listings': return searchListingsTool(parse(searchArgs, args), this, keywordOnly);
       case 'listing_details': return listingDetailsTool(parse(detailsArgs, args).ids, this.signal);

@@ -29,15 +29,17 @@ export function readRagConfig(env: NodeJS.ProcessEnv) {
   if (denseThreshold < 0 || denseThreshold > 1) throw new RangeError('RAG_DENSE_THRESHOLD phải nằm trong khoảng 0 đến 1.');
 
   return {
+    // 1. Chia tài liệu theo đề mục và độ dài. Mỗi tin đăng dùng một đoạn.
     chunking: {
       maxChunkSize,
       overlap,
       maxChunks: integer('RAG_MAX_CHUNKS', 40),
     },
 
-    // Gemini và collection Qdrant phải dùng cùng số chiều.
+    // 2. Gemini và collection Qdrant phải dùng cùng số chiều.
     embedding: { dimensions: 768, distance: 'Cosine' },
 
+    // 3. Qdrant gộp thứ hạng bằng RRF và trả từng trang ứng viên.
     search: {
       denseThreshold,
       sparseThreshold: 0.000001,
@@ -46,15 +48,17 @@ export function readRagConfig(env: NodeJS.ProcessEnv) {
       pageSize: 40,
     },
 
+    // 4. Backend kiểm tra dữ liệu rồi lấy tối đa topK kết quả cho mỗi lần gọi tool.
     ranking: {
       topK,
       knowledgeCandidates: Math.min(candidates, Math.max(20, topK)),
       keywordMatchThreshold: 0.6,
     },
 
+    // 5. Worker nhận việc sau NOTIFY. Chỉ hẹn giờ lại khi còn việc hoặc gặp lỗi.
     indexing: {
       batchSize: integer('AI_LISTING_INDEX_BATCH_SIZE', 10, 1, 50),
-      intervalMs: integer('AI_LISTING_INDEX_INTERVAL_MS', 60_000, 10_000, 3_600_000),
+      retryDelaysMs: [5_000, 30_000, 120_000],
       timeoutMs: 150_000,
       leaseMs: 180_000,
     },

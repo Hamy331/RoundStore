@@ -1,9 +1,9 @@
-import { configuredVectorStore } from '../repositories/qdrant.repository.js';
-import * as repository from '../repositories/rag.repository.js';
+import { configuredVectorStore } from './qdrant.repository.js';
+import * as repository from '../repositories/knowledge.repository.js';
 import type { VectorStore } from '../rag.type.js';
 import { RAG_CONFIG } from '../rag.config.js';
 
-/** Safe to retry: Qdrant deletes are idempotent; the outbox is removed only after acknowledgement. */
+/** Chỉ xóa yêu cầu trong PostgreSQL sau khi Qdrant xác nhận. Có thể thử lại nếu mất kết nối. */
 export async function cleanupVectors(store: VectorStore = configuredVectorStore()) {
   await repository.retireStale(store.collection);
   const pending = await repository.pendingDeletions(store.collection);

@@ -1,4 +1,4 @@
-import { cleanupVectors } from '../features/ai/rag/services/cleanup.service.js';
+import { cleanupVectors } from '../features/ai/rag/4-vector-store/cleanup.js';
 import { RAG_CONFIG } from '../features/ai/rag/rag.config.js';
 import { AppError } from '../common/errors/app-error.js';
 

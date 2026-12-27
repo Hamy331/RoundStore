@@ -1,5 +1,5 @@
 import { foldVietnamese as normalize } from '../../../../../common/text/vietnamese.js';
-import { coreTerms } from '../../../rag/services/listings/listing-source.service.js';
+import { coreTerms } from '../../../rag/5-retrieval/listings/listing-match.js';
 import type { ConversationState } from '../conversation/chat-memory.js';
 import { searchArgs } from '../../chat.validator.js';
 import { AppError } from '../../../../../common/errors/app-error.js';

@@ -1,9 +1,9 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { GeminiProvider } from '../src/features/ai/shared/gemini.provider.js';
-import { configuredVectorStore } from '../src/features/ai/rag/repositories/qdrant.repository.js';
+import { configuredVectorStore } from '../src/features/ai/rag/4-vector-store/qdrant.repository.js';
 import { AppError } from '../src/common/errors/app-error.js';
-import { lexicalVector } from '../src/features/ai/rag/services/lexical.service.js';
+import { sparseVector } from '../src/features/ai/rag/3-embedding/sparse-vector.js';
 
 // An explicit smoke test: creates the configured collection if missing, leaves no test points.
 if (process.env.AI_LIVE_EVAL !== 'true' || !process.env.GEMINI_API_KEY) throw new Error('Set AI_LIVE_EVAL=true and configure Gemini/Qdrant first.');
@@ -14,7 +14,7 @@ try {
   const signal = AbortSignal.timeout(60_000);
   await store.ensureCollection(signal);
   const vector = await provider.embed('Connection test only. This is not a ReStore policy document.', signal);
-  await store.upsert([{ id, vector, lexical: lexicalVector('Restore connection test'), payload: { documentId: `smoke-${id}`, generation: id, model: modelTag, version: new Date().toISOString(), ordinal: 0 } }], signal);
+  await store.upsert([{ id, vector, lexical: sparseVector('Restore connection test'), payload: { documentId: `smoke-${id}`, generation: id, model: modelTag, version: new Date().toISOString(), ordinal: 0 } }], signal);
   const found = await store.search(vector, modelTag, 0, signal, 'Restore connection test');
   if (!found.some((point) => point.id === id)) throw new Error('Hybrid round trip failed');
   // Negating the dense vector gives cosine -1: only the independent sparse branch can recover this point.

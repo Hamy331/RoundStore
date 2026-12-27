@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AppError } from '../../../../common/errors/app-error.js';
 import type { VectorFilters, VectorHit, VectorPoint, VectorStore } from '../rag.type.js';
-import { lexicalVector, LEXICAL_VECTOR } from '../services/lexical.service.js';
+import { sparseVector, LEXICAL_VECTOR } from '../3-embedding/sparse-vector.js';
 import { RAG_CONFIG } from '../rag.config.js';
 
 const { embedding, search } = RAG_CONFIG;
@@ -26,7 +26,7 @@ export function qdrantConfig(env: NodeJS.ProcessEnv = process.env) {
   return { endpoint: endpoint.origin, key, collection };
 }
 
-/** REST adapter: no SDK dependency, no localhost fallback, no credential-bearing URLs. */
+/** Qdrant lưu hai loại vector trên cùng một điểm. Mỗi kho dữ liệu có collection riêng. */
 export class QdrantStore implements VectorStore {
   readonly collection: string;
   private readonly base: string;
@@ -35,23 +35,7 @@ export class QdrantStore implements VectorStore {
     this.base = `${config.endpoint}/collections/${encodeURIComponent(config.collection)}`;
   }
 
-  protected async request(method: string, path: string, body: unknown, signal: AbortSignal, allowMissing = false) {
-    try {
-      const response = await this.fetcher(this.base + path, {
-        method, headers: { 'Content-Type': 'application/json', 'api-key': this.config.key },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        redirect: 'error', signal,
-      });
-      if (response.status === 404 && allowMissing) return null;
-      if (response.status === 401 || response.status === 403) throw new AppError(503, 'QDRANT_ACCESS_DENIED', 'Qdrant từ chối quyền truy cập. Kiểm tra Cluster API key.');
-      if (!response.ok) throw new Error('Qdrant request failed');
-      return await response.json();
-    } catch (error) {
-      if (error instanceof AppError) throw error;
-      throw new AppError(503, 'QDRANT_UNAVAILABLE', 'Chưa kết nối được kho tài liệu AI. Vui lòng thử lại.');
-    }
-  }
-
+  // Index bước 1. Kiểm tra collection, số chiều, Cosine và IDF.
   async ensureCollection(signal: AbortSignal) {
     let info = await this.request('GET', '', undefined, signal, true);
     if (!info) {
@@ -85,6 +69,7 @@ export class QdrantStore implements VectorStore {
     }
   }
 
+  // Index bước 2. Chờ Qdrant xác nhận trước khi pipeline công bố các ID trong PostgreSQL.
   async upsert(points: VectorPoint[], signal: AbortSignal) {
     if (!points.length) return;
     if (points.some((point) => point.vector.length !== embedding.dimensions || point.vector.some((v) => !Number.isFinite(v)))) {
@@ -96,27 +81,31 @@ export class QdrantStore implements VectorStore {
     if (result?.result?.status !== 'completed') throw new AppError(503, 'QDRANT_WRITE_PENDING', 'Qdrant chưa xác nhận lưu chỉ mục. Hãy thử lại.');
   }
 
+  // Khi chat, search-documents.ts và search-listings.ts đều vào đây.
   async search(vector: number[], model: string, offset: number, signal: AbortSignal, query: string, filters: VectorFilters = {}): Promise<VectorHit[]> {
+    // 1. Chỉ tìm trên đúng model và trong phạm vi giá, danh mục nếu có.
     const must: unknown[] = [{ key: 'model', match: { value: model } }];
     if (filters.minPrice !== undefined || filters.maxPrice !== undefined) must.push({ key: 'price', range: { gte: filters.minPrice, lte: filters.maxPrice } });
     if (filters.categoryId) must.push({ key: 'categoryId', match: { value: filters.categoryId } });
     const filter = { must };
-    const lexical = lexicalVector(query);
-    // 1. Tìm theo nghĩa và từ khóa độc lập để vẫn có thể tìm thấy mã máy như S23.
-    // 2. Giữ số ứng viên cố định để thứ hạng ổn định khi backend đọc từng trang và kiểm tra lại bằng SQL.
-    const prefetch = [
-      { query: vector, filter, limit: search.candidates, score_threshold: search.denseThreshold },
-      ...(lexical.indices.length ? [{ query: lexical, using: LEXICAL_VECTOR, filter, limit: search.candidates, score_threshold: search.sparseThreshold }] : []),
-    ];
+
+    const lexical = sparseVector(query);
+    // 2. Qdrant xếp hạng theo cosine và TF-IDF riêng. Hai nhánh dùng cùng giới hạn ứng viên.
+    const denseQuery = { query: vector, filter, limit: search.candidates, score_threshold: search.denseThreshold };
+    const sparseQuery = { query: lexical, using: LEXICAL_VECTOR, filter, limit: search.candidates, score_threshold: search.sparseThreshold };
+    const prefetch = lexical.indices.length ? [denseQuery, sparseQuery] : [denseQuery];
+
     // 3. RRF gộp theo thứ hạng ở từng nhánh. Điểm sau khi gộp không còn là điểm cosine.
     const hybrid = {
       prefetch, query: { fusion: search.fusion }, filter,
       limit: Math.min(search.pageSize, search.candidates - offset), offset, with_payload: false, with_vector: false,
     };
+
+    // 4. Đây mới là một trang ứng viên. Backend sẽ kiểm tra lại bằng SQL rồi mới chọn Top K.
     if (filters.checkRelevance) {
       // Với kho tài liệu, lấy thêm ID đạt ngưỡng cosine trong cùng một lần gửi HTTP.
       // Điểm RRF chỉ cho biết thứ hạng, không cho biết tin khớp nghĩa hay chỉ trùng từ.
-      const dense = { ...prefetch[0], with_payload: false, with_vector: false };
+      const dense = { ...denseQuery, with_payload: false, with_vector: false };
       const result = await this.request('POST', '/points/query/batch', { searches: [hybrid, dense] }, signal);
       const parsed = z.object({ result: z.tuple([searchResult, searchResult]) }).safeParse(result);
       if (!parsed.success) throw new AppError(503, 'QDRANT_RESPONSE_INVALID', 'Kho tài liệu trả về dữ liệu không hợp lệ.');
@@ -130,11 +119,30 @@ export class QdrantStore implements VectorStore {
     return parsed.data.result.points;
   }
 
+  // cleanup.ts gọi khi vector đã hết hiệu lực hoặc lần ghi chỉ mục bị lỗi.
   async remove(ids: string[], signal: AbortSignal) {
     if (!ids.length) return;
     const result = await this.request('POST', '/points/delete?wait=true&ordering=strong', { points: ids }, signal, true);
     // An absent collection already contains none of these points.
     if (result !== null && result?.result?.status !== 'completed') throw new AppError(503, 'QDRANT_WRITE_PENDING', 'Qdrant chưa xác nhận xóa chỉ mục.');
+  }
+
+  // Mọi thao tác bên trên đều gửi HTTP qua đây.
+  protected async request(method: string, path: string, body: unknown, signal: AbortSignal, allowMissing = false) {
+    try {
+      const response = await this.fetcher(this.base + path, {
+        method, headers: { 'Content-Type': 'application/json', 'api-key': this.config.key },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        redirect: 'error', signal,
+      });
+      if (response.status === 404 && allowMissing) return null;
+      if (response.status === 401 || response.status === 403) throw new AppError(503, 'QDRANT_ACCESS_DENIED', 'Qdrant từ chối quyền truy cập. Kiểm tra Cluster API key.');
+      if (!response.ok) throw new Error('Qdrant request failed');
+      return await response.json();
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError(503, 'QDRANT_UNAVAILABLE', 'Chưa kết nối được kho tài liệu AI. Vui lòng thử lại.');
+    }
   }
 }
 

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chunkText, readChunk } from '../../../../../../src/features/ai/rag/services/knowledge/chunking.service.js';
-import { buildContext, keywordMatch, rankChunks } from '../../../../../../src/features/ai/rag/services/knowledge/retrieval.service.js';
-import { lexicalVector } from '../../../../../../src/features/ai/rag/services/lexical.service.js';
+import { chunkText, readChunk } from '../../../../../../src/features/ai/rag/2-chunking/chunker.js';
+import { buildContext, keywordMatch, rankChunks } from '../../../../../../src/features/ai/rag/5-retrieval/knowledge/search-documents.js';
+import { sparseVector } from '../../../../../../src/features/ai/rag/3-embedding/sparse-vector.js';
 import { RAG_CONFIG, readRagConfig } from '../../../../../../src/features/ai/rag/rag.config.js';
 
 function joinOverlapping(parts: string[]) {
@@ -14,19 +14,19 @@ function joinOverlapping(parts: string[]) {
   return parts.map((part, i) => i ? part.slice(overlap) : part).join('');
 }
 
-test('all eight RAG settings use defaults when missing, empty or whitespace-only', () => {
+test('RAG settings use defaults when missing, empty or whitespace-only', () => {
   const defaults = readRagConfig({});
   assert.deepEqual(defaults.chunking, { maxChunkSize: 1500, overlap: 200, maxChunks: 40 });
   assert.equal(defaults.ranking.topK, 5);
   assert.equal(defaults.search.denseThreshold, 0.55);
   assert.equal(defaults.search.candidates, 200);
   assert.equal(defaults.indexing.batchSize, 10);
-  assert.equal(defaults.indexing.intervalMs, 60_000);
+  assert.deepEqual(defaults.indexing.retryDelaysMs, [5000, 30000, 120000]);
   for (const blank of ['', '  \t ']) {
     assert.deepEqual(readRagConfig({
       RAG_CHUNK_SIZE: blank, RAG_CHUNK_OVERLAP: blank, RAG_MAX_CHUNKS: blank,
       RAG_TOP_K: blank, RAG_DENSE_THRESHOLD: blank, RAG_CANDIDATES: blank,
-      AI_LISTING_INDEX_BATCH_SIZE: blank, AI_LISTING_INDEX_INTERVAL_MS: blank,
+      AI_LISTING_INDEX_BATCH_SIZE: blank,
     }), defaults);
   }
 });
@@ -35,7 +35,7 @@ test('explicit zero and trimmed numbers override RAG defaults', () => {
   const config = readRagConfig({
     RAG_CHUNK_SIZE: ' 500 ', RAG_CHUNK_OVERLAP: '0', RAG_MAX_CHUNKS: '25',
     RAG_TOP_K: '30', RAG_DENSE_THRESHOLD: '0', RAG_CANDIDATES: '75',
-    AI_LISTING_INDEX_BATCH_SIZE: '50', AI_LISTING_INDEX_INTERVAL_MS: '10000',
+    AI_LISTING_INDEX_BATCH_SIZE: '50',
   });
   assert.deepEqual(config.chunking, { maxChunkSize: 500, overlap: 0, maxChunks: 25 });
   assert.equal(config.ranking.topK, 30);
@@ -43,7 +43,6 @@ test('explicit zero and trimmed numbers override RAG defaults', () => {
   assert.equal(config.search.denseThreshold, 0);
   assert.equal(config.search.candidates, 75);
   assert.equal(config.indexing.batchSize, 50);
-  assert.equal(config.indexing.intervalMs, 10_000);
 });
 
 test('invalid RAG settings identify the variable instead of silently falling back', () => {
@@ -52,7 +51,6 @@ test('invalid RAG settings identify the variable instead of silently falling bac
     RAG_MAX_CHUNKS: ['0', '2.5'], RAG_TOP_K: ['0', '51', 'bad'],
     RAG_DENSE_THRESHOLD: ['-1', '1.1', 'NaN', 'Infinity'], RAG_CANDIDATES: ['0', '4', '1.2'],
     AI_LISTING_INDEX_BATCH_SIZE: ['0', '51', '1.2', 'bad'],
-    AI_LISTING_INDEX_INTERVAL_MS: ['9999', '3600001', '10000.1', 'bad'],
   };
   for (const [key, values] of Object.entries(invalid)) {
     for (const value of values) assert.throws(() => readRagConfig({ [key]: value }), new RegExp(key));
@@ -122,11 +120,11 @@ test('fusion ranking keeps low-scoring lexical-only candidates and removes dupli
 });
 
 test('sparse tokens normalize Vietnamese while retaining product numbers and error terms', () => {
-  assert.deepEqual(lexicalVector('GIỚI HẠN ĐĂNG TIN'), lexicalVector('gioi han dang tin'));
-  assert.deepEqual(lexicalVector('  và là của ???'), { indices: [], values: [] });
-  assert.notDeepEqual(lexicalVector('S23 Ultra'), lexicalVector('S24 Ultra'));
-  assert.ok(lexicalVector('DRAFT_LIMIT_REACHED').indices.length === 3);
-  const repeated = lexicalVector('Samsung Samsung');
+  assert.deepEqual(sparseVector('GIỚI HẠN ĐĂNG TIN'), sparseVector('gioi han dang tin'));
+  assert.deepEqual(sparseVector('  và là của ???'), { indices: [], values: [] });
+  assert.notDeepEqual(sparseVector('S23 Ultra'), sparseVector('S24 Ultra'));
+  assert.ok(sparseVector('DRAFT_LIMIT_REACHED').indices.length === 3);
+  const repeated = sparseVector('Samsung Samsung');
   assert.equal(repeated.indices.length, 1);
   assert.ok(repeated.values[0] > 1 && repeated.values[0] < 2);
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { conditionFilterOf, conditionNameOf, conditionsFor } from '../../../../../../../src/features/ai/rag/services/listings/listing-condition.service.js';
-import { filters } from '../../../../../../../src/features/ai/rag/repositories/listing-index.repository.js';
+import { conditionFilterOf, conditionNameOf, conditionsFor } from '../../../../../../../src/features/ai/rag/5-retrieval/listings/listing-condition.js';
+import { filters } from '../../../../../../../src/features/ai/rag/repositories/listing.repository.js';
 import { prepareSearch } from '../../../../../../../src/features/ai/chat/services/tools/shopping.service.js';
 import { emptyState } from '../../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
 import { searchReply } from '../../../../../../../src/features/ai/chat/services/tools/shopping.service.js';

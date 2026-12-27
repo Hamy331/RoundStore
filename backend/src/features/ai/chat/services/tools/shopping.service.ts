@@ -7,8 +7,8 @@ import type { activeCategories } from '../../../rag/repositories/category.reposi
 import type { Evidence } from '../guards/reply-guard.js';
 import type { ListingCard } from '../../../shared/ai.type.js';
 import type { ConversationState } from '../conversation/chat-memory.js';
-import { provinceNameOf } from '../../../rag/services/listings/listing-area.service.js';
-import { CONDITION_NAMES, conditionFilterOf, conditionNameOf } from '../../../rag/services/listings/listing-condition.service.js';
+import { provinceNameOf } from '../../../rag/5-retrieval/listings/listing-area.js';
+import { CONDITION_NAMES, conditionFilterOf, conditionNameOf } from '../../../rag/5-retrieval/listings/listing-condition.js';
 
 type Slots = ConversationState['slots'];
 type Details = ListingCard & { description?: string; condition?: string | null; specs?: string[] };
