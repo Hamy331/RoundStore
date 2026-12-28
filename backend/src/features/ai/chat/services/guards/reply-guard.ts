@@ -15,7 +15,8 @@ function moneyAmount(raw: string, unit: string): string {
   unit = unit.toLowerCase();
   const multiplier = /^(triệu|trieu|tr)$/.test(unit) ? 1e6 : /^(nghìn|nghin|ngàn|ngan|k)$/.test(unit) ? 1e3 : /^(tỷ|ty)$/.test(unit) ? 1e9 : 1;
   raw = raw.replace(/\s/g, '');
-  return String(multiplier === 1 ? Number(raw.replace(/[.,]/g, '')) : Number(raw.replace(',', '.')) * multiplier);
+  // Làm tròn vì 21.49 * 1e6 ra 21489999.999999996.
+  return String(multiplier === 1 ? Number(raw.replace(/[.,]/g, '')) : Math.round(Number(raw.replace(',', '.')) * multiplier));
 }
 
 function hasData(e: Evidence): boolean {
@@ -107,10 +108,93 @@ export function evidenceFallback(evidence: Evidence[]): string {
   return redact(parts.join('\n\n') || NO_EVIDENCE);
 }
 
+type PricedListing = { id: string; title: string; price: string };
+const CHEAPER = /(?:re|thap|it) hon(?: \S+){0,3} ?$/;
+const PRICIER = /(?:dat|cao|nhieu) hon(?: \S+){0,3} ?$/;
+const APART = /(?:chenh(?: lech)?|cach|tiet kiem)(?: \S+){0,3} ?$/;
+
+/** “rẻ hơn 4.490.000 đ”: đúng bằng hiệu giá hai tin, hoặc lệch không quá 2% khi có chữ khoảng / gần. */
+function isPriceGap(amount: number, before: string, subject: PricedListing | undefined, listings: PricedListing[]) {
+  const cheaper = CHEAPER.test(before), pricier = PRICIER.test(before);
+  if (!cheaper && !pricier && !APART.test(before)) return false;
+  const slack = /(?:khoang|gan|tam) ?$/.test(before) ? 0.02 : 0;
+  return (subject ? [subject] : listings).some(a => listings.some(b => {
+    const gap = Number(b.price) - Number(a.price); // dương: a rẻ hơn b
+    if (!gap || (subject && ((cheaper && gap < 0) || (pricier && gap > 0)))) return false;
+    return Math.abs(Math.abs(gap) - amount) <= Math.abs(gap) * slack;
+  }));
+}
+
+/** Bỏ dấu từng ký tự để vị trí trong chuỗi mới trùng với chuỗi gốc. */
+const foldInPlace = (text: string) => [...text].map(char => normalize(char) || ' ').join('');
+
+/** Vị trí tên tin trong câu đã bỏ dấu. Tên ngắn nằm trong tên dài hơn thì chỉ lấy tên dài. */
+function findNames<T extends { title: string }>(label: string, listings: T[]) {
+  return listings.flatMap(item => {
+    const title = normalize(item.title ?? '');
+    return title ? [...label.matchAll(new RegExp(title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'))].map(m => ({ item, at: m.index, end: m.index + title.length })) : [];
+  }).filter((name, _, all) => !all.some(other => other.at <= name.at && other.end >= name.end && other.end - other.at > name.end - name.at))
+    .sort((a, b) => a.at - b.at);
+}
+
+/** Giá đứng ngay sau tên tin nào thì phải là giá của tin đó. Giá nêu tiếp theo có thể là của tin đang so sánh. */
+function pricesMatch(line: string, listings: PricedListing[], prices: Set<string>) {
+  const text = line.normalize('NFC').replace(/\s+/g, ' ');
+  const amounts = [...text.matchAll(moneyPattern())];
+  if (!amounts.length) return true;
+  const label = foldInPlace(text);
+  const names = findNames(label, listings);
+  const named = new Set(names.map(name => name.item.id));
+  let last = 0;
+  return amounts.every(m => {
+    const amount = moneyAmount(m[1], m[2]);
+    const owner = names.filter(name => name.end <= m.index).at(-1);
+    const first = !!owner && owner.end >= last;
+    last = m.index;
+    if (isPriceGap(Number(amount), label.slice(0, m.index), owner?.item, listings)) return true;
+    if (!prices.has(amount)) return false;
+    if (first) return amount === String(Number(owner.item.price));
+    return !!owner || named.size !== 1 || amount === String(Number(names[0].item.price));
+  });
+}
+
+type SpecListing = { title: string; specs?: string[] };
+const LESS = /(?:\bit|thap|nho|ngan|\bcu) hon(?: (?:khoang|gan|tam|den|toi))?\s*$/;
+const MORE = /(?:nhieu|cao|\blon|\bdai|\bmoi|rong) hon(?: (?:khoang|gan|tam|den|toi))?\s*$/;
+const SPEC_APART = /(?:chenh(?: lech)?|cach)(?: nhau)?(?: (?:khoang|gan|tam|den|toi))?\s*$/;
+
+/** Thông số dạng số: “Số km đã đi: 4000 km” → { key: 'so km da di', value: 4000, unit: 'km' }. Năm sản xuất có đơn vị là năm. */
+function numericSpecs(item: SpecListing) {
+  return (item.specs ?? []).flatMap(spec => {
+    const m = normalize(spec).match(/^([^:]+): ([\d.,]+) ?(%|[a-z]*)$/);
+    if (!m) return [];
+    return [{ key: m[1], value: Number(m[2].replace(/[.,](?=\d{3}\b)/g, '').replace(',', '.')), unit: m[3] || (/\bnam\b/.test(m[1]) ? 'nam' : '') }];
+  });
+}
+
+/** “đi ít hơn 14.000 km”, “mới hơn 1 năm”: đúng bằng hiệu của cùng một thông số giữa hai tin, và không ngược chiều. */
+function isSpecGap(line: string, at: number, raw: string, listings: SpecListing[]) {
+  const label = foldInPlace(line);
+  const before = label.slice(0, at);
+  const less = LESS.test(before), more = MORE.test(before);
+  if (!less && !more && !SPEC_APART.test(before)) return false;
+  const unit = label.slice(at + raw.length).match(/^ ?(%|[a-z]+)/)?.[1];
+  if (!unit) return false;
+  const amount = Number(raw.replace(/[.,](?=\d{3}\b)/g, '').replace(',', '.'));
+  const slack = /(?:khoang|gan|tam)\s*$/.test(before) ? 0.02 : 0;
+  const subject = findNames(label, listings).filter(name => name.end <= at).at(-1)?.item;
+  return (subject ? [subject] : listings).some(a => numericSpecs(a).some(x => x.unit === unit && listings.some(b =>
+    numericSpecs(b).some(y => {
+      const gap = x.value - y.value; // dương: a lớn hơn b
+      if (y.key !== x.key || y.unit !== unit || !gap || (subject && ((less && gap > 0) || (more && gap < 0)))) return false;
+      return Math.abs(Math.abs(gap) - amount) <= Math.abs(gap) * slack;
+    }))));
+}
+
 /** Đối chiếu tiền, số liệu, ID, đường dẫn và nguồn với kết quả của lượt hiện tại. */
 export function referencesMatch(text: string, evidence: Evidence[]): boolean {
   const data = JSON.stringify(evidence);
-  const listings: { id: string; title: string; price: string }[] = evidence.flatMap(e =>
+  const listings: PricedListing[] = evidence.flatMap(e =>
     listingTools.has(e.tool) ? record(e.data).items ?? [] : e.tool === 'my_seller_insights' ? record(e.data).top ?? [] : []);
   const prices = new Set(listings.map(item => String(Number(item.price))));
   const numbers = new Set<string>();
@@ -118,7 +202,7 @@ export function referencesMatch(text: string, evidence: Evidence[]): boolean {
     if (typeof value === 'number') numbers.add(String(value));
     else if (typeof value === 'string') {
       if (/^\d+(\.\d+)?$/.test(value)) numbers.add(String(Number(value)));
-      for (const m of value.matchAll(/(?<![\p{L}\p{N}_])\d+(?:[.,]\d+)*(?![\p{L}\p{N}_])/gu)) numbers.add(m[0].replace(/[.,]/g, ''));
+      for (const m of value.replace(/(\d)(?=km\b)/gi, '$1 ').matchAll(/(?<![\p{L}\p{N}_])\d+(?:[.,]\d+)*(?![\p{L}\p{N}_])/gu)) numbers.add(m[0].replace(/[.,]/g, ''));
       for (const m of value.matchAll(moneyPattern())) prices.add(moneyAmount(m[1], m[2]));
     } else if (value && typeof value === 'object') Object.values(value).forEach(collect);
   }
@@ -133,20 +217,15 @@ export function referencesMatch(text: string, evidence: Evidence[]): boolean {
   const urls = text.match(/https?:\/\/[^\s)\]]+/g) ?? [];
   if (urls.some(url => !data.includes(url))) return false;
   // Nếu một dòng nêu rõ một tin, không lấy giá của tin khác để xác nhận dòng đó.
-  for (const line of text.split('\n')) {
-    const amounts = [...line.matchAll(moneyPattern())];
-    if (!amounts.length) continue;
-    const label = normalize(line);
-    const named = listings.filter(item => item.title && label.includes(normalize(item.title)));
-    for (const m of amounts) {
-      const amount = moneyAmount(m[1], m[2]);
-      if (!prices.has(amount) || (named.length === 1 && amount !== String(Number(named[0].price)))) return false;
-    }
-  }
+  if (!text.split('\n').every(line => pricesMatch(line, listings, prices))) return false;
   // “4.” ở đầu dòng là số thứ tự của danh sách, không phải số liệu.
   const withoutReferences = withoutCitations(text).replace(/^[ \t]*(?:\*\*)?\d{1,2}[.)](?:\*\*)?(?=\s)/gm, '').replace(moneyPattern(), '').replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, '');
-  for (const m of withoutReferences.matchAll(/(?<![\p{L}\p{N}_])\d+(?:[.,]\d+)*(?![\p{L}\p{N}_])/gu)) {
-    if (!numbers.has(m[0].replace(/[.,]/g, ''))) return false;
+  const compared = evidence.filter(e => e.tool === 'listing_details').flatMap(e => (record(e.data).items ?? []) as SpecListing[]);
+  // Viết liền “5.000km” cũng phải kiểm tra như “5.000 km”.
+  for (const line of withoutReferences.normalize('NFC').replace(/(\d)(?=km\b)/gi, '$1 ').split('\n')) {
+    for (const m of line.matchAll(/(?<![\p{L}\p{N}_])\d+(?:[.,]\d+)*(?![\p{L}\p{N}_])/gu)) {
+      if (!numbers.has(m[0].replace(/[.,]/g, '')) && !isSpecGap(line, m.index, m[0], compared)) return false;
+    }
   }
   return true;
 }
@@ -254,6 +333,20 @@ function partialAnswer(safe: string, evidence: Evidence[], missing: Set<string>,
   return redact(answers.join('\n'));
 }
 
+/** Bảo hành, đổi trả là lời của người bán khi chính tin có ghi. Nói về quy định của RoundStore thì vẫn cần tài liệu. */
+function withoutListingTerms(text: string, evidence: Evidence[]) {
+  const listings = evidence.filter(e => listingTools.has(e.tool));
+  if (!listings.length || /roundstore|restore/i.test(text)) return text;
+  const data = JSON.stringify(listings).normalize('NFC').toLowerCase();
+  // “Tiết kiệm chi phí” là nói tiền mua món đồ, không phải phí dịch vụ.
+  let plain = text.normalize('NFC').replace(/(?:tiết kiệm|tối ưu|giảm) chi phí/gi, '');
+  if (listings.some(e => (record(e.data).items ?? []).some((item: { isFree?: boolean }) => item.isFree))) plain = plain.replace(/miễn phí/gi, '');
+  for (const term of ['bảo hành', 'đổi trả', 'trả hàng', 'hoàn tiền']) {
+    if (data.includes(term)) plain = plain.replace(new RegExp(term, 'gi'), '');
+  }
+  return plain;
+}
+
 /** Kiểm tra bằng code ngay trên dữ liệu đã lấy, không gửi thêm yêu cầu tới Gemini. */
 export function guardedAnswer(candidate: string, evidence: Evidence[], question = '',
   slots: ConversationState['slots'] = {}, asked: AskedTopic[] = []): string {
@@ -270,7 +363,7 @@ export function guardedAnswer(candidate: string, evidence: Evidence[], question 
   if (missing.size) return partialAnswer(safe, evidence, missing, question);
   if (containsInstruction(safe)) return evidenceFallback(evidence);
   if (!evidence.some(e => e.tool === 'search_knowledge')) {
-    return !missingEvidence(claimSources(safe), evidence) && referencesMatch(safe, evidence)
+    return !missingEvidence(claimSources(withoutListingTerms(safe, evidence)), evidence) && referencesMatch(safe, evidence)
       ? safe : evidenceFallback(evidence);
   }
 

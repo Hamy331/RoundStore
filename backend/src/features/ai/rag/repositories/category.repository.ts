@@ -17,7 +17,11 @@ export async function activeCategories() {
   const rows = await prisma.category.findMany({ where: { active: true }, select: { id: true, name: true, metadata: true }, orderBy: { id: 'asc' } });
   return redactValue(rows.map(row => {
     const data = metadata.safeParse(row.metadata).data;
-    const subcategories = (data?.subcategories ?? []).map(sub => ({ id: sub.id, name: typeof sub.name === 'string' ? sub.name : sub.name?.vi ?? sub.id }));
+    const hasBrand = (items?: { key: string }[]) => !!items?.some(item => item.key === 'brand');
+    const subcategories: { id: string; name: string; unbranded?: boolean }[] = (data?.subcategories ?? []).map(sub => ({
+      id: sub.id, name: typeof sub.name === 'string' ? sub.name : sub.name?.vi ?? sub.id,
+      ...(!hasBrand(data?.attributes) && !hasBrand(sub.attributes) && { unbranded: true }),
+    }));
     const attributes = [...(data?.attributes ?? []), ...(data?.subcategories ?? []).flatMap(sub => sub.attributes ?? [])];
     const unique = [...new Map(attributes.map(item => [item.key, item])).values()];
     return { id: row.id, name: row.name, attributes: unique, ...(subcategories.length ? { subcategories } : {}) };
