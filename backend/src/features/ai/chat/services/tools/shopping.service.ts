@@ -1,5 +1,5 @@
 import { AppError } from '../../../../../common/errors/app-error.js';
-import { foldSpaces } from '../../../../../common/text/vietnamese.js';
+import { foldKey, foldSpaces } from '../../../../../common/text/vietnamese.js';
 import { containsInstruction } from '../../../shared/ai-guard.js';
 import { parse } from '../../../../../common/validation/schemas.js';
 import { searchArgs, searchToolArgs } from '../../chat.validator.js';
@@ -14,6 +14,13 @@ type Slots = ConversationState['slots'];
 type Details = ListingCard & { description?: string; condition?: string | null; specs?: string[] };
 
 export type Catalog = Pick<Awaited<ReturnType<typeof activeCategories>>[number], 'id' | 'name' | 'subcategories'>[];
+
+/** Món không có trường hãng (thú cưng, sách, sofa…) thì không hỏi thương hiệu. */
+function hasNoBrand(slots: Slots, catalog?: Catalog) {
+  const subs = catalog?.find(item => item.id === slots.categoryId)?.subcategories ?? [];
+  const chosen = slots.subcategoryId ? subs.filter(item => item.id === slots.subcategoryId) : subs;
+  return chosen.length > 0 && chosen.every(item => item.unbranded);
+}
 
 /** Chỉ chạy sau khi Gemini đã chọn search_listings. Không tự chọn tool theo câu hỏi. */
 export function prepareSearch(state: ConversationState, args: unknown, catalog: Catalog | undefined, evidence: Evidence[], message = '') {
@@ -47,7 +54,8 @@ export function prepareSearch(state: ConversationState, args: unknown, catalog: 
 
   // Còn tìm món cũ thì nhớ điều đã hỏi, sang món khác thì hỏi lại từ đầu.
   const sameItem = reuse || (!!old.query && foldSpaces(q) === foldSpaces(old.query));
-  const asked = [...new Set([...(sameItem ? state.asked ?? [] : []), ...waivedTopics(message)])];
+  const asked = [...new Set([...(sameItem ? state.asked ?? [] : []), ...waivedTopics(message),
+    ...(hasNoBrand(slots, catalog) ? ['brand' as const] : []), ...(slots.categoryId === 'pets' ? ['need' as const] : [])])];
 
   const { query, preferences, attributes, condition, ...rest } = slots;
   const terms = [query, ...Object.values(attributes ?? {})].filter(Boolean);
@@ -71,7 +79,7 @@ function waivedTopics(message: string): AskedTopic[] {
 }
 
 // Tên hãng, dòng máy hay gặp: câu tìm đã có thì hỏi hãng là thừa. Thiếu tên nào thì chỉ hỏi thừa một lần.
-const NAMED_BRAND = /\b(?:apple|iphone|ipad|macbook|imac|airpods|samsung|galaxy|xiaomi|redmi|poco|oppo|vivo|realme|honor|google|pixel|huawei|oneplus|sony|playstation|nokia|asus|dell|lenovo|thinkpad|hp|acer|msi|microsoft|surface|gigabyte|lg|tcl|panasonic|jbl|marshall|bose|garmin|amazfit|toshiba|hitachi|sharp|electrolux|aqua|canon|nikon|fujifilm|nintendo|honda|yamaha|suzuki|vinfast)\b/;
+const NAMED_BRAND = /\b(?:apple|iphone|ipad|macbook|imac|airpods|samsung|galaxy|xiaomi|redmi|poco|oppo|vivo|realme|honor|google|pixel|huawei|oneplus|sony|playstation|nokia|asus|dell|lenovo|thinkpad|hp|acer|msi|microsoft|surface|gigabyte|lg|tcl|panasonic|jbl|marshall|bose|garmin|amazfit|toshiba|hitachi|sharp|electrolux|aqua|canon|nikon|fujifilm|nintendo|dji|bosch|beko|casper|daikin|midea|gree|funiki|mitsubishi|honda|yamaha|piaggio|vespa|sym|kymco|kawasaki|ducati|yadea|suzuki|vinfast|toyota|hyundai|kia|ford|mazda|bmw|nike|adidas|ikea)\b/;
 
 /**
  * Câu hỏi tiếp khi không có tin. Gemini chỉ chọn chủ đề, còn lời hỏi là câu cố định để tránh nêu dữ kiện chưa xác minh.
@@ -140,21 +148,61 @@ export function searchReply(slots: Slots, cards: ListingCard[], message?: string
   return { text: lines.join('\n'), suggestions: cards.length >= 2 ? ['So sánh cái 1 và cái 2', 'Xem chi tiết cái 1'] : ['Xem chi tiết cái 1'] };
 }
 
-/** Chi tiết / so sánh các tin đã chọn: mỗi tin một khối gồm giá, tình trạng, thông số đã đổi nhãn và đoạn đầu mô tả */
+const CONDITION_ORDER = ['NEW', 'LIKE_NEW', 'USED_GOOD', 'USED_FAIR', 'FOR_PARTS'];
+const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+
+/** So sánh bằng lời, dùng khi câu Gemini viết không khớp dữ liệu. Chỉ ghép từ trường có sẵn của tin. */
+function compareReply(items: Details[]) {
+  const lines: string[] = [];
+  const sorted = [...items].sort((a, b) => (a.isFree ? 0 : Number(a.price)) - (b.isFree ? 0 : Number(b.price)));
+  const cheapest = sorted[0], other = sorted[1];
+  const samePrice = sorted.every(item => price(item) === price(cheapest));
+  if (samePrice) lines.push(`Các tin này cùng giá ${price(cheapest)}.`);
+  else if (items.length === 2 && !cheapest.isFree) {
+    const gap = (Number(other.price) - Number(cheapest.price)).toLocaleString('vi-VN');
+    lines.push(`${cheapest.title} giá ${price(cheapest)}, rẻ hơn ${gap} đ so với ${other.title} (${price(other)}).`);
+  } else lines.push(`Xếp từ rẻ đến đắt: ${sorted.map(item => `${item.title} (${price(item)})`).join(', ')}.`);
+
+  const known = items.filter(item => item.condition && CONDITION_NAMES[item.condition]);
+  const rank = (item: Details) => CONDITION_ORDER.indexOf(item.condition!);
+  const name = (item: Details) => lowerFirst(CONDITION_NAMES[item.condition!]);
+  const sameCondition = known.length === items.length && known.every(item => item.condition === known[0].condition);
+  if (sameCondition) lines.push(`Về tình trạng, các tin đều ghi là ${name(known[0])}.`);
+  else if (known.length) lines.push(`Về tình trạng, ${known.map(item => `${item.title} ghi là ${name(item)}`).join(', còn ')}.`);
+
+  const shared = (items[0].specs ?? []).filter(spec => items.every(item => item.specs?.includes(spec)));
+  if (shared.length) lines.push(`Điểm giống nhau là ${shared.map(lowerFirst).join(', ')}.`);
+  for (const item of items) {
+    // Bỏ thông số đã nằm trong tên tin, ví dụ “Áo khoác size M”.
+    const title = ` ${foldKey(item.title ?? '')} `;
+    const own = (item.specs ?? []).filter(spec => !shared.includes(spec) && !title.includes(` ${foldKey(spec.split(': ').at(-1)!)} `)).slice(0, 5);
+    if (own.length) lines.push(`${item.title} ghi ${own.map(spec => lowerFirst(spec).replace(': ', ' ')).join(', ')}.`);
+  }
+
+  const best = [...known].sort((a, b) => rank(a) - rank(b))[0];
+  if (!samePrice && known.length === items.length && !sameCondition) {
+    lines.push(rank(best) === rank(cheapest) ? `Xét về giá và tình trạng thì ${cheapest.title} có lợi hơn.`
+      : `Nếu ưu tiên giá, bạn có thể chọn ${cheapest.title}. Nếu muốn món còn mới hơn thì ${best.title} hợp hơn.`);
+  }
+  return lines.join('\n');
+}
+
+/** Chi tiết một tin gồm giá, tình trạng, thông số đã đổi nhãn và đoạn đầu mô tả. Từ hai tin trở lên thì so sánh bằng lời. */
 export function detailsReply(items: Details[], requested: number) {
   if (!items.length) return 'Tin bạn chọn không còn hiển thị. Bạn chọn tin khác hoặc tìm lại nhé.';
 
-  // Mỗi tin có một khối thông tin. Rút gọn mô tả dài để dễ đọc khi so sánh.
-  const blocks = items.map((item, index) => {
+  const missing = items.length < requested ? ['Một số tin đã không còn hiển thị.'] : [];
+  if (items.length > 1) return [compareReply(items), ...missing].join('\n\n');
+
+  // Rút gọn mô tả dài để dễ đọc.
+  const blocks = items.map(item => {
     const head = [price(item), item.condition ? CONDITION_NAMES[item.condition] : '', item.areaLabel].filter(Boolean).join(' · ');
     const description = (item.description ?? '').replace(/\s+/g, ' ').trim();
-    return [`${items.length > 1 ? `${index + 1}. ` : ''}${item.title}`, head, ...(item.specs?.length ? [item.specs.join(' · ')] : []),
+    return [item.title, head, ...(item.specs?.length ? [item.specs.join(' · ')] : []),
       ...(description ? [description.length > 220 ? `${description.slice(0, 220)}…` : description] : [])].join('\n');
   });
 
-  // Báo cho người dùng nếu một số tin họ chọn không còn hiển thị.
-  const intro = items.length > 1 ? `So sánh nhanh ${items.length} tin bạn chọn:` : 'Thông tin chính của tin bạn chọn:';
-  return [intro, ...blocks, ...(items.length < requested ? ['Một số tin đã không còn hiển thị.'] : [])].join('\n\n');
+  return ['Thông tin chính của tin bạn chọn:', ...blocks, ...missing].join('\n\n');
 }
 
 // Các hàm bên dưới định dạng thông tin dùng trong lời dẫn và phần chi tiết.

@@ -295,6 +295,86 @@ test('an empty search with a condition filter suggests relaxing the filters', ()
   assert.equal(emptySearchQuestion({ query: 'iPhone', condition: 'LIKE_NEW' }), 'Bạn thử bỏ lọc tình trạng nhé.');
 });
 
+test('a spoken comparison keeps warranty, price gaps and both prices but not wrong ones', () => {
+  const a = { id: 'a', title: 'iPhone 17 Pro 256GB Old', price: '17000000', condition: 'FOR_PARTS', specs: ['Bảo hành cửa hàng', 'Màu sắc: Xám'] };
+  const b = { id: 'b', title: 'iPhone 15 Pro 128GB', price: '21490000', condition: 'LIKE_NEW', specs: ['Bảo hành cửa hàng', 'Tình trạng pin: 98%'] };
+  const data: Evidence[] = [{ tool: 'listing_details', data: { items: [a, b] } }];
+  for (const reply of [
+    'Cả hai đều có bảo hành cửa hàng, nhưng iPhone 15 Pro 128GB như mới và pin 98%.',
+    'iPhone 17 Pro 256GB Old rẻ hơn 4.490.000 đ nhưng đã sử dụng nhiều.',
+    'iPhone 17 Pro 256GB Old rẻ hơn khoảng 4,5 triệu.',
+    'iPhone 15 Pro 128GB đắt hơn 4.490.000 đ.',
+    'Hai máy chênh nhau 4,49 triệu.',
+    // Câu Gemini thật từng bị thay vì chữ “chi phí”.
+    'iPhone 17 Pro 256GB Old giá 17.000.000 đ đã sử dụng nhiều, trong khi iPhone 15 Pro 128GB giá 21.490.000 đ là máy như mới với pin 98%.\n\nNếu bạn muốn tiết kiệm chi phí, chiếc iPhone 17 Pro sẽ phù hợp hơn.',
+    'iPhone 17 Pro 256GB Old giá 17.000.000 đ, thấp hơn mức 21.490.000 đ của máy còn lại.',
+    'iPhone 17 Pro 256GB Old giá 17 triệu, còn iPhone 15 Pro 128GB giá 21,49 triệu.',
+  ]) assert.equal(guardedAnswer(reply, data), reply);
+  for (const wrong of [
+    'iPhone 17 Pro 256GB Old giá 9 triệu.',
+    'iPhone 17 Pro 256GB Old giá 21.490.000 đ, máy kia 17.000.000 đ.',
+    'iPhone 17 Pro 256GB Old giá 21.490.000 đ, còn iPhone 15 Pro 128GB giá 17.000.000 đ.',
+    'iPhone 17 Pro 256GB Old đắt hơn 4.490.000 đ.',
+    'iPhone 17 Pro 256GB Old rẻ hơn 6 triệu.',
+    'iPhone 17 Pro 256GB Old giá 4.490.000 đ.',
+    'RoundStore bảo hành cho cả hai máy.',
+    'Người mua phải trả phí 2 lần.',
+    'Theo chính sách, cả hai máy được bảo hành.',
+  ]) assert.notEqual(guardedAnswer(wrong, data), wrong, wrong);
+  const noWarranty: Evidence[] = [{ tool: 'listing_details', data: { items: [{ ...a, specs: [] }, { ...b, specs: [] }] } }];
+  assert.doesNotMatch(guardedAnswer('Cả hai đều được bảo hành.', noWarranty), /bảo hành/);
+
+  // Câu dự phòng cũng là lời văn, không liệt kê từng tin.
+  const fallback = guardedAnswer('iPhone 17 Pro 256GB Old giá 9 triệu.', data);
+  assert.match(fallback, /^iPhone 17 Pro 256GB Old giá 17\.000\.000 đ, rẻ hơn 4\.490\.000 đ so với iPhone 15 Pro 128GB \(21\.490\.000 đ\)\./);
+  assert.match(fallback, /Nếu ưu tiên giá, bạn có thể chọn iPhone 17 Pro 256GB Old\. Nếu muốn món còn mới hơn thì iPhone 15 Pro 128GB hợp hơn\.$/);
+  assert.doesNotMatch(fallback, /^\d\.|·|undefined/m);
+});
+test('spoken comparisons work for every category, not only phones', () => {
+  const item = (title: string, price: string, condition: string | null, specs: string[], description = '', isFree = false) =>
+    ({ id: title, title, price, condition, specs, description, isFree });
+  const cases = [
+    { items: [item('Honda Vision 2020', '25000000', 'USED_GOOD', ['Số km: 15000'], 'Bao sang tên'), item('Yamaha Janus 2019', '19500000', 'USED_FAIR', ['Số km: 32000'])],
+      reply: 'Yamaha Janus 2019 rẻ hơn 5.500.000 đ nhưng đã đi 32.000 km. Honda Vision 2020 mới đi 15.000 km và bao sang tên.' },
+    { items: [item('Bàn gỗ sồi', '1800000', 'USED_GOOD', ['Kích thước: 160 x 80 cm']), item('Bàn chân sắt', '900000', 'LIKE_NEW', [])],
+      reply: 'Bàn chân sắt giá 900.000 đ, rẻ hơn Bàn gỗ sồi. Đổi lại Bàn gỗ sồi có mặt 160 x 80 cm.' },
+    { items: [item('Mèo Anh lông ngắn', '3500000', null, ['Tuổi: 3 tháng'], 'Đã tiêm 2 mũi'), item('Mèo ta', '0', null, ['Tuổi: 2 tháng'], '', true)],
+      reply: 'Mèo ta được cho miễn phí, còn Mèo Anh lông ngắn giá 3.500.000 đ và đã tiêm 2 mũi.' },
+    { items: [item('Áo da size L', '650000', 'LIKE_NEW', ['Size: L'], 'Đổi trả trong 3 ngày'), item('Áo jean size M', '250000', 'USED_GOOD', ['Size: M'])],
+      reply: 'Áo jean size M rẻ hơn 400 nghìn. Áo da size L như mới và người bán cho đổi trả trong 3 ngày.' },
+  ];
+  for (const { items, reply } of cases) {
+    const data: Evidence[] = [{ tool: 'listing_details', data: { items } }];
+    assert.equal(guardedAnswer(reply, data), reply);
+    assert.doesNotMatch(guardedAnswer('Giá 1 đ.', data), /máy|undefined|null|có size|ghi size/);
+  }
+  const paid: Evidence[] = [{ tool: 'listing_details', data: { items: cases[0].items } }];
+  for (const wrong of ['Cả hai được đổi trả trong 7 ngày.', 'Yamaha Janus 2019 được giao miễn phí.', 'RoundStore hoàn tiền cho cả hai.']) {
+    assert.notEqual(guardedAnswer(wrong, paid), wrong, wrong);
+  }
+});
+
+test('products without a brand field are never asked for a brand, pets are not asked what they are for', async () => {
+  const catalog = [
+    { id: 'pets', name: 'Thú cưng', subcategories: [{ id: 'cat', name: 'Mèo', unbranded: true }] },
+    { id: 'hobbies', name: 'Sở thích', subcategories: [{ id: 'book', name: 'Sách', unbranded: true }, { id: 'guitar', name: 'Đàn' }] },
+  ];
+  const ask = async (args: Record<string, unknown>) => {
+    const model = fake([call('search_listings', args), text('Bạn thích thương hiệu nào?')]);
+    const generate = model.generate;
+    model.generate = (...input) => {
+      assert.doesNotMatch(JSON.stringify(input[0]), /unbranded/);
+      return generate(...input);
+    };
+    return (await runConversation({ catalog, history: [], message: 'Tìm giúp mình', declarations, signal: signal(),
+      provider: model, execute: async () => ({ items: [] }) })).text;
+  };
+  assert.doesNotMatch(await ask({ q: 'mèo', categoryId: 'pets', subcategoryId: 'cat' }), /thương hiệu|để làm gì/);
+  assert.doesNotMatch(await ask({ q: 'mèo', categoryId: 'pets' }), /thương hiệu|để làm gì/);
+  assert.doesNotMatch(await ask({ q: 'sách', categoryId: 'hobbies', subcategoryId: 'book' }), BRAND);
+  assert.match(await ask({ q: 'đàn', categoryId: 'hobbies', subcategoryId: 'guitar' }), BRAND);
+});
+
 test('exact money normalization rejects made-up prices, quotas, identifiers and citations', () => {
   assert.ok(referencesMatch('Samsung giá 2 triệu, mã tin: ' + product.id, evidence));
   assert.ok(referencesMatch('Giá 2.000.000 đ', evidence));

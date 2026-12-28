@@ -35,7 +35,9 @@ export async function runConversation(input: ConversationInput): Promise<Convers
   const catalog = loaded?.catalog ?? input.catalog;
   const question: Content = { role: 'user', parts: [...turn[0].parts] };
   if (input.previous || catalog) {
-    const metadata = JSON.stringify(redactValue({ state: previous, categories: catalog }));
+    // unbranded chỉ để backend chọn câu hỏi tiếp, không gửi cho Gemini.
+    const categories = catalog?.map(item => ({ ...item, subcategories: item.subcategories?.map(({ id, name }) => ({ id, name })) }));
+    const metadata = JSON.stringify(redactValue({ state: previous, categories }));
     question.parts.unshift({ text: 'Dữ liệu ngữ cảnh (JSON): ' + metadata });
   }
   const evidence: Evidence[] = [];
