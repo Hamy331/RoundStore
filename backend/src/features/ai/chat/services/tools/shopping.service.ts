@@ -6,7 +6,7 @@ import { searchArgs, searchToolArgs } from '../../chat.validator.js';
 import type { activeCategories } from '../../../rag/repositories/category.repository.js';
 import type { Evidence } from '../guards/reply-guard.js';
 import type { ListingCard } from '../../../shared/ai.type.js';
-import type { ConversationState } from '../conversation/chat-memory.js';
+import type { AskedTopic, ConversationState } from '../conversation/chat-memory.js';
 import { provinceNameOf } from '../../../rag/5-retrieval/listings/listing-area.js';
 import { CONDITION_NAMES, conditionFilterOf, conditionNameOf } from '../../../rag/5-retrieval/listings/listing-condition.js';
 
@@ -16,7 +16,7 @@ type Details = ListingCard & { description?: string; condition?: string | null; 
 export type Catalog = Pick<Awaited<ReturnType<typeof activeCategories>>[number], 'id' | 'name' | 'subcategories'>[];
 
 /** Chỉ chạy sau khi Gemini đã chọn search_listings. Không tự chọn tool theo câu hỏi. */
-export function prepareSearch(state: ConversationState, args: unknown, catalog: Catalog | undefined, evidence: Evidence[]) {
+export function prepareSearch(state: ConversationState, args: unknown, catalog: Catalog | undefined, evidence: Evidence[], message = '') {
   const { refine, clear, askBudget, cheaperThanId, resultsOnly, q, context, ...filters } = parse(searchToolArgs, args);
   const old = state.slots;
   const reuse = (refine || cheaperThanId) && !(filters.categoryId && old.categoryId && filters.categoryId !== old.categoryId);
@@ -45,6 +45,10 @@ export function prepareSearch(state: ConversationState, args: unknown, catalog: 
     slots.maxPrice = String(Math.min(Math.ceil(price) - 1, Number(old.maxPrice ?? Infinity), Number(slots.maxPrice ?? Infinity)));
   }
 
+  // Còn tìm món cũ thì nhớ điều đã hỏi, sang món khác thì hỏi lại từ đầu.
+  const sameItem = reuse || (!!old.query && foldSpaces(q) === foldSpaces(old.query));
+  const asked = [...new Set([...(sameItem ? state.asked ?? [] : []), ...waivedTopics(message)])];
+
   const { query, preferences, attributes, condition, ...rest } = slots;
   const terms = [query, ...Object.values(attributes ?? {})].filter(Boolean);
   const code = conditionFilterOf(condition);
@@ -54,14 +58,57 @@ export function prepareSearch(state: ConversationState, args: unknown, catalog: 
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value != null)),
     ...(code && { condition: code }), ...(hint && { context: hint }),
   });
-  return { slots, search, resultsOnly, askBudget: askBudget && !slots.minPrice && !slots.maxPrice };
+  return { slots, search, asked, resultsOnly, askBudget: askBudget && !slots.minPrice && !slots.maxPrice && !asked.includes('budget') };
+}
+
+// Người dùng nói rõ là không cần lọc theo giá hoặc hãng. So trên câu đã bỏ dấu.
+const ANY_BUDGET = /\b(?:khong|ko) gioi han(?! (?:hang|thuong hieu)\b)|\b(?:gia|ngan sach|bao nhieu)(?: tien)?(?: nao| bao nhieu)? cung (?:duoc|ok)\b|\b(?:khong|ko) (?:quan trong|quan tam)(?: ve)? (?:gia|ngan sach)\b|\btim luon\b/;
+const ANY_BRAND = /\b(?:hang|thuong hieu)(?: nao| gi)? cung (?:duoc|ok)\b|\b(?:khong|ko) (?:quan trong|quan tam|uu tien)(?: ve)? (?:hang|thuong hieu)\b/;
+
+function waivedTopics(message: string): AskedTopic[] {
+  const q = foldSpaces(message);
+  return [...(ANY_BUDGET.test(q) ? ['budget' as const] : []), ...(ANY_BRAND.test(q) ? ['brand' as const] : [])];
+}
+
+// Tên hãng, dòng máy hay gặp: câu tìm đã có thì hỏi hãng là thừa. Thiếu tên nào thì chỉ hỏi thừa một lần.
+const NAMED_BRAND = /\b(?:apple|iphone|ipad|macbook|imac|airpods|samsung|galaxy|xiaomi|redmi|poco|oppo|vivo|realme|honor|google|pixel|huawei|oneplus|sony|playstation|nokia|asus|dell|lenovo|thinkpad|hp|acer|msi|microsoft|surface|gigabyte|lg|tcl|panasonic|jbl|marshall|bose|garmin|amazfit|toshiba|hitachi|sharp|electrolux|aqua|canon|nikon|fujifilm|nintendo|honda|yamaha|suzuki|vinfast)\b/;
+
+/**
+ * Câu hỏi tiếp khi không có tin. Gemini chỉ chọn chủ đề, còn lời hỏi là câu cố định để tránh nêu dữ kiện chưa xác minh.
+ * Mỗi chủ đề chỉ hỏi một lần cho món đang tìm: chủ đề vừa hỏi được thêm vào [asked] (trạng thái hội thoại).
+ */
+export function emptySearchQuestion(slots: Slots, candidate = '', asked: AskedTopic[] = []) {
+  const ask = (topic: AskedTopic, question: string) => {
+    asked.push(topic);
+    return question;
+  };
+  const topic = foldSpaces(candidate);
+  const query = foldSpaces(slots.query ?? '');
+  const priced = !!(slots.minPrice || slots.maxPrice);
+  const named = NAMED_BRAND.test(query);
+
+  // Bộ lọc tình trạng dễ làm mất kết quả nhất nên gợi ý nới trước khi hỏi thêm.
+  if (conditionNameOf(slots.condition)) return `Bạn thử bỏ lọc tình trạng${priced ? ' hoặc nới ngân sách' : ''} nhé.`;
+  if (!priced && !asked.includes('budget') && /\b(ngan sach|tam gia|chi bao nhieu)\b/.test(topic)) return ask('budget', 'Bạn muốn chi khoảng bao nhiêu?');
+
+  const canAskBrand = !slots.brand && !named && !asked.includes('brand');
+  const asksBrand = /\bthuong hieu\b/.test(topic) || /\bhãng\b/i.test(candidate);
+  // Đã nêu đúng mẫu máy (“iPhone 13”) thì không cần hỏi mua để làm gì.
+  const canAskNeed = !slots.preferences && !(named && /\d/.test(query)) && !asked.includes('need');
+  if (canAskBrand && (asksBrand || !canAskNeed)) return ask('brand', 'Bạn có ưu tiên thương hiệu nào không?');
+  if (canAskNeed) return ask('need', 'Bạn định dùng sản phẩm chủ yếu để làm gì?');
+
+  if (priced) return 'Bạn có muốn điều chỉnh ngân sách để mình tìm lại không?';
+  if (slots.brand || named) return 'Bạn có muốn mình tìm thêm các hãng khác không?';
+  return 'Bạn thử đổi tên sản phẩm hoặc quay lại sau nhé.';
 }
 
 /**
  * Lời dẫn cho kết quả tìm: nói rõ có bao nhiêu tin đúng sản phẩm hỏi, tin cùng loại để tham khảo, hoặc chưa có tin nào.
  * Thông tin từng tin nằm trên thẻ (ảnh, giá, tình trạng, thông số) nên lời dẫn không liệt kê lại, không ghi mã tin.
  */
-export function searchReply(slots: Slots, cards: ListingCard[], message?: string): { text: string; suggestions?: string[] } {
+export function searchReply(slots: Slots, cards: ListingCard[], message?: string, asked?: AskedTopic[]): { text: string; suggestions?: string[] } {
+  const criteria = slots;
   // Tên và nhu cầu do Gemini tách có thể chứa văn bản tự sinh. Chỉ nhắc lại cụm có trong câu hỏi hoặc tên tin.
   if (message !== undefined) {
     const labels = [message, ...cards.map(card => card.title ?? '')].map(foldSpaces);
@@ -79,10 +126,8 @@ export function searchReply(slots: Slots, cards: ListingCard[], message?: string
   // Nếu không có tin, dựa vào tình trạng và ngân sách đang lọc để gợi ý cách tìm lại.
   if (!cards.length) {
     const priced = !!(slots.minPrice || slots.maxPrice);
-    const hint = condition ? `bỏ lọc tình trạng${priced ? ' hoặc nới ngân sách' : ''}`
-      : priced ? 'nới ngân sách hoặc đổi sản phẩm khác' : 'đổi tên sản phẩm hoặc quay lại sau';
     return {
-      text: `Mình chưa tìm thấy tin ${what} phù hợp trong lần tìm này. Bạn thử ${hint} nhé.`,
+      text: `Mình chưa tìm thấy tin ${slots.query ? what : 'nào'} phù hợp trong lần tìm này. ${emptySearchQuestion(criteria, '', asked)}`,
       suggestions: [...(condition ? ['Tình trạng nào cũng được'] : []), ...(priced ? ['Không giới hạn ngân sách'] : []), 'Bắt đầu lại'],
     };
   }

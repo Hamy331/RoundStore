@@ -18,6 +18,8 @@ export type ToolContext = {
   state: ConversationState;
   catalog?: Catalog;
   evidence: Evidence[];
+  /** Câu hỏi của lượt này, để biết người dùng có nói hãng hay giá nào cũng được không */
+  message?: string;
 };
 
 const stages: Record<string, AssistantEvent['stage']> = {
@@ -67,13 +69,14 @@ function prepareCall(call: Call, ctx: ToolContext, single: boolean, message?: st
   let template: Template | undefined;
   switch (call.name) {
     case 'search_listings': {
-      const plan = prepareSearch(ctx.state, args, ctx.catalog, ctx.evidence);
+      const plan = prepareSearch(ctx.state, args, ctx.catalog, ctx.evidence, ctx.message);
       if (plan.askBudget && single) {
-        Object.assign(ctx.state, { intent: 'shopping', pending: 'budget', slots: plan.slots, results: [], selected: [], unclearCount: 0 });
+        Object.assign(ctx.state, { intent: 'shopping', pending: 'budget', slots: plan.slots, results: [], selected: [], unclearCount: 0,
+          asked: [...plan.asked, 'budget'] });
         return 'budget' as const;
       }
-      if (direct && plan.resultsOnly) template = data => searchReply(plan.slots, data.items as ListingCard[], message);
-      return { args: plan.search, slots: plan.slots, template };
+      if (direct && plan.resultsOnly) template = data => searchReply(plan.slots, data.items as ListingCard[], message, plan.asked);
+      return { args: plan.search, slots: plan.slots, asked: plan.asked, template };
     }
     case 'listing_details': {
       const { ids, detailsOnly } = parse(detailsArgs, args);
@@ -119,7 +122,7 @@ export async function runTools(calls: Call[], ctx: ToolContext, options: { messa
       const raw = await ctx.execute(call.name, plan.args, options.keywordOnly);
       ctx.signal.throwIfAborted();
       const data = cleanResult(raw);
-      rememberTool(ctx.state, call.name, data, plan.slots);
+      rememberTool(ctx.state, call.name, data, plan.slots, plan.asked);
       const result = { tool: call.name, data };
       // Lưu vào mảng evidence dùng chung với runConversation() để guardedAnswer() kiểm tra sau đó.
       ctx.evidence.push(result);
