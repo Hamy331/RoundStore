@@ -16,6 +16,8 @@ import 'package:restore/features/location/models/address_info.dart';
 /// Các trường đánh dấu "(đề xuất)" chưa có trong schema hiện tại; chúng theo
 /// docs/listing-api-contract.md và để null cho tới khi backend thêm cột.
 class ListingModel extends Equatable {
+  static const int maxImages = 6;
+
   final String id;
 
   /// Mã số ngắn dùng trong URL (`/listings/tên-shortId`); null với dữ liệu cũ
@@ -172,7 +174,9 @@ class ListingModel extends Equatable {
       multipleUnits: json['multipleUnits'] == true,
       meetUp: json['meetUp'] as bool? ?? true,
       images: [
-        for (final image in json['images'] as List? ?? const [])
+        for (final image in (json['images'] as List? ?? const []).take(
+          maxImages,
+        ))
           '$image'.startsWith('/api/')
               ? '${Uri.parse(apiBaseUrl ?? AppEnvironment.apiBaseUrl).origin}$image'
               : '$image',

@@ -1,5 +1,6 @@
 import { redact } from '../../../../../common/security/redaction.js';
-import { detailsReply } from '../tools/shopping.service.js';
+import { detailsReply, emptySearchQuestion } from '../tools/shopping.service.js';
+import type { AskedTopic, ConversationState } from '../conversation/chat-memory.js';
 import { containsInstruction } from '../../../shared/ai-guard.js';
 import { foldSpaces as normalize } from '../../../../../common/text/vietnamese.js';
 import { citedIds, READ_POLICY, withoutCitations } from '../response/citations.js';
@@ -254,8 +255,16 @@ function partialAnswer(safe: string, evidence: Evidence[], missing: Set<string>,
 }
 
 /** Kiểm tra bằng code ngay trên dữ liệu đã lấy, không gửi thêm yêu cầu tới Gemini. */
-export function guardedAnswer(candidate: string, evidence: Evidence[], question = ''): string {
+export function guardedAnswer(candidate: string, evidence: Evidence[], question = '',
+  slots: ConversationState['slots'] = {}, asked: AskedTopic[] = []): string {
   if (!evidence.length) return NO_EVIDENCE;
+  // Chỉ hỏi tiếp khi tìm tin thành công nhưng không có kết quả. Giữ nguyên kiểm tra cho các nguồn khác.
+  if (evidence.every(e => {
+    const items = record(e.data).items;
+    return e.tool === 'search_listings' && Array.isArray(items) && items.length === 0;
+  })) {
+    return `Mình chưa tìm thấy tin phù hợp trong lần tìm này. ${emptySearchQuestion(slots, candidate, asked)}`;
+  }
   const safe = redact(candidate);
   const missing = emptyTools(evidence);
   if (missing.size) return partialAnswer(safe, evidence, missing, question);

@@ -210,15 +210,16 @@ function sellerTierWhere(tier: StoreTier, now: Date): Prisma.ListingWhereInput {
   return { owner: { NOT: { storeSubscription: { is: { ...active, package: { tier: { in: ['BASIC', 'GROWING', 'PRO'] } } } } } } };
 }
 
-/** aiReview AI nghi là hàng cấm hoặc ảnh không khớp tiêu đề / danh mục */
-const SUSPECT: Prisma.ListingWhereInput = { OR: ['SUSPECT', 'MISMATCH'].map((equals) => ({ aiReview: { path: ['verdict'], equals } })) };
-const SUSPECT_EDIT: Prisma.ListingRevisionWhereInput = { OR: ['SUSPECT', 'MISMATCH'].map((equals) => ({ aiReview: { path: ['verdict'], equals } })) };
+/** Cả tin và bản sửa cần xem lại nếu AI báo vi phạm hoặc chưa kiểm tra đủ ảnh. */
+const manualReview = ['SUSPECT', 'MISMATCH', 'UNKNOWN'].map((equals) => ({ aiReview: { path: ['verdict'], equals } }));
+const SUSPECT: Prisma.ListingWhereInput = { OR: manualReview };
+const SUSPECT_EDIT: Prisma.ListingRevisionWhereInput = { OR: manualReview };
 
 export type AdminListingFilters = { status?: ListingStatus; q?: string; tier?: StoreTier; edit?: 'PENDING'; flagged?: boolean; ai?: boolean; ownerIds?: string[] };
 
 /**
  * Điều kiện lọc của trang quản trị; flagged: tin hoặc bản sửa chờ duyệt bị gắn cờ lúc gửi duyệt;
- * ai: tin hoặc bản sửa chờ duyệt AI nghi là hàng cấm hoặc ảnh không khớp tiêu đề / danh mục
+ * ai: tin hoặc bản sửa chờ duyệt cần xem lại theo kết quả AI
  */
 function adminWhere({ status, q, tier, edit, flagged, ai, ownerIds }: AdminListingFilters, now: Date): Prisma.ListingWhereInput {
   const contains = { contains: q, mode: 'insensitive' as const };

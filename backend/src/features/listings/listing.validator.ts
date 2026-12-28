@@ -294,6 +294,12 @@ export const featureBody = z.unknown().transform((body) => {
   return { packageId: packageId.trim() };
 });
 
+export function assertImageLimit(count: number) {
+  if (count > MAX_IMAGES) {
+    throw new AppError(409, 'IMAGE_LIMIT', `Mỗi tin được đăng tối đa ${MAX_IMAGES} ảnh.`, 'images');
+  }
+}
+
 /**
  * Thứ tự ảnh mới cho PUT /:id/images: { images: string[] }, chỉ gồm ảnh tin đang có, không trùng.
  * Gọi trong service sau khi đã tìm thấy tin (tin không có thì 404 trước khi báo body sai).
@@ -303,8 +309,9 @@ export function orderedImages(body: unknown, current: string[]): string[] {
     throw new AppError(400, 'INVALID_IMAGES', 'Danh sách ảnh không hợp lệ.');
   }
   const value = (body as { images?: unknown }).images;
-  if (!Array.isArray(value) || value.length > MAX_IMAGES ||
-      value.some((item) => typeof item !== 'string' || !current.includes(item)) ||
+  if (!Array.isArray(value)) throw new AppError(400, 'INVALID_IMAGES', 'Danh sách ảnh không hợp lệ.');
+  assertImageLimit(value.length);
+  if (value.some((item) => typeof item !== 'string' || !current.includes(item)) ||
       new Set(value).size !== value.length) {
     throw new AppError(400, 'INVALID_IMAGES', 'Danh sách ảnh không hợp lệ.');
   }

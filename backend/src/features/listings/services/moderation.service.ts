@@ -12,6 +12,7 @@ import { aiReviewFor } from './ai-review.service.js';
 import { approvalWindow, categoryHasCondition } from '../listing-lifecycle.js';
 import { resolveSubcategory } from '../../catalog/category-tree.js';
 import type { ModerationAction } from '../listing.type.js';
+import { assertImageLimit } from '../listing.validator.js';
 
 /** Danh mục con còn hợp lệ và có tình trạng nếu danh mục (con) hỏi tình trạng */
 function usableCategory(metadata: unknown, subcategoryId: string | null, condition: unknown) {
@@ -48,6 +49,7 @@ export async function moderate(tx: Prisma.TransactionClient, actorId: string, id
   const now = new Date();
   if (action === 'APPROVE') {
     if (!item.images.length) throw new AppError(400, 'INVALID_LISTING', 'Tin cần ít nhất một ảnh.');
+    assertImageLimit(item.images.length);
     const [category, condition] = await Promise.all([
       listingRepository.findActiveCategory(tx, item.categoryId ?? ''),
       item.condition ? listingRepository.findConditionPolicy(tx, item.condition) : null,
@@ -121,6 +123,7 @@ async function moderateRevision(tx: Prisma.TransactionClient, actorId: string,
     return [];
   }
   if (!revision.images.length) throw new AppError(400, 'INVALID_LISTING', 'Tin cần ít nhất một ảnh.');
+  assertImageLimit(revision.images.length);
   const [category, condition] = await Promise.all([
     listingRepository.findActiveCategory(tx, item.categoryId ?? ''),
     revision.condition ? listingRepository.findConditionPolicy(tx, revision.condition) : null,
@@ -205,7 +208,7 @@ async function autoDecide(item: AutoCandidate, action: ModerationAction, reason:
  * người đăng bị từ chối / yêu cầu sửa / gỡ, và số lần bị từ chối / gỡ trong 30 ngày (từ 3 là tái phạm).
  * Query offender: chỉ tin của người đăng tái phạm.
  * aiReview (và pendingEdit.aiReview): null (chưa xem / đang xem lại) hoặc { verdict: OK | SUSPECT | MISMATCH | UNKNOWN, reason, checkedAt }:
- * AI xem ảnh và nội dung lúc chờ duyệt (khi bật AI). Query ai: chỉ tin AI nghi là hàng cấm hoặc ảnh không khớp.
+ * AI xem ảnh và nội dung lúc chờ duyệt (khi bật AI). Query ai: tin nghi hàng cấm, ảnh không khớp hoặc chưa kiểm tra đủ.
  * priceWarning (và pendingEdit.priceWarning): null hoặc { reason: TOO_LOW } (dưới 10.000đ) | { reason: BELOW_TYPICAL,
  * typical } (dưới 1/10 giá thường gặp của chuyên mục, cần từ 20 tin có giá).
  */

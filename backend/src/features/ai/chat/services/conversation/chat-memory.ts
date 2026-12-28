@@ -12,12 +12,17 @@ const slotsSchema = z.object({
   attributes: z.record(z.string().min(1).max(60), value).refine(v => Object.keys(v).length <= 12).optional(),
 }).strict();
 
+/** Điều đã hỏi, hoặc người dùng đã nói sao cũng được, khi tìm món hiện tại. Không hỏi lại những điều này. */
+const askedTopic = z.enum(['need', 'brand', 'budget']);
+export type AskedTopic = z.infer<typeof askedTopic>;
+
 const stateSchema = z.object({
   version: z.literal(1), intent: z.enum(['shopping', 'knowledge', 'quota', 'insights']).nullable(),
   slots: slotsSchema, pending: z.enum(['query', 'budget']).nullable(),
   results: z.array(z.string().min(1).max(100)).max(MAX_TOP_K),
   selected: z.array(z.string().min(1).max(100)).max(3),
   unclearCount: z.number().int().min(0).max(3),
+  asked: z.array(askedTopic).max(3).optional(),
 }).strict();
 export type ConversationState = z.infer<typeof stateSchema>;
 export function emptyState(): ConversationState {
@@ -28,13 +33,14 @@ export function readState(input: unknown): ConversationState {
   return parsed.success ? parsed.data : emptyState();
 }
 // intent chỉ ghi nhận tool đã chạy thành công, không dùng để giới hạn lựa chọn của Gemini.
-export function rememberTool(state: ConversationState, name: string, data: Record<string, unknown>, slots?: ConversationState['slots']) {
+export function rememberTool(state: ConversationState, name: string, data: Record<string, unknown>, slots?: ConversationState['slots'], asked?: AskedTopic[]) {
   state.unclearCount = 0;
   state.pending = null;
   switch (name) {
     case 'search_listings':
       state.intent = 'shopping';
       state.slots = slots ?? {};
+      state.asked = asked ?? [];
       state.results = (data.items as { id: string }[]).slice(0, RAG_CONFIG.ranking.topK).map(item => item.id);
       state.selected = [];
       break;

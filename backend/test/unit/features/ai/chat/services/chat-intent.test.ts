@@ -62,6 +62,7 @@ test('empty results give a scoped suggestion without echoing untrusted text or r
   const result = await runConversation({ ...options, provider: model, message: 'Tìm laptop dưới 5 triệu',
     execute: async () => ({ items: [] }) });
   assert.match(result.text, /chưa tìm thấy tin laptop dưới 5 triệu.*trong lần tìm này/);
+  assert.match(result.text, /dùng.*để làm gì\?$/);
   assert.doesNotMatch(result.text, /https|hết hàng/);
   assert.deepEqual(result.suggestions, ['Không giới hạn ngân sách', 'Bắt đầu lại']);
 });

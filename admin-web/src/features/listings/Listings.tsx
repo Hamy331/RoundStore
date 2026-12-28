@@ -116,7 +116,7 @@ export function Listings({ session }: { session: Session }) {
             setPage(1);
           }}
         >
-          Chỉ tin AI nghi hàng cấm / ảnh không khớp
+          Chỉ tin AI cảnh báo hoặc chưa kiểm tra đủ
         </Checkbox>
         <Button onClick={() => setTerms(true)}>Từ cấm của bộ lọc</Button>
       </Space>

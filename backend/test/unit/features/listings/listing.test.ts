@@ -103,6 +103,15 @@ test('listing images accept real supported bytes and cannot attach foreign URLs 
   assert.throws(() => orderedImages({ images: ['https://example.com/foreign.jpg'] }, urls), { code: 'INVALID_IMAGES' });
 });
 
+test('listing photos allow six in the chosen order and reject a seventh', () => {
+  const urls = Array.from({ length: 7 }, (_, i) => `/api/v1/listings/media/${i}.jpg`);
+  const six = urls.slice(0, 6).reverse();
+  assert.deepEqual(orderedImages({ images: six }, urls), six);
+  assert.throws(() => orderedImages({ images: urls }, urls), {
+    code: 'IMAGE_LIMIT', message: 'Mỗi tin được đăng tối đa 6 ảnh.',
+  });
+});
+
 test('listing filters validate range and normalize search values', () => {
   assert.deepEqual(listingFilters({ q: '  Bàn  GỖ! ', categoryId: 'furniture', condition: 'USED_GOOD', minPrice: '100000', maxPrice: '200000' }), {
     q: 'Bàn  GỖ!', words: ['ban', 'go'], exactWords: ['bàn', 'gỗ'], categoryId: 'furniture', subcategoryId: '', attributeFilters: [], sellers: [],

@@ -39,7 +39,7 @@ export async function runConversation(input: ConversationInput): Promise<Convers
     question.parts.unshift({ text: 'Dữ liệu ngữ cảnh (JSON): ' + metadata });
   }
   const evidence: Evidence[] = [];
-  const context: ToolContext = { declarations, execute: input.execute, signal, emit, state, catalog, evidence };
+  const context: ToolContext = { declarations, execute: input.execute, signal, emit, state, catalog, evidence, message };
 
   // 10. Đây là khai báo hàm. Khi gặp return finish(...), đóng gói câu trả lời và dữ liệu đã lọc
   // rồi trả về chat.service.ts để buildReply() gắn thẻ tin và nguồn trước khi lưu.
@@ -49,6 +49,7 @@ export async function runConversation(input: ConversationInput): Promise<Convers
     turn.push({ role: 'model', parts: [{ text }] });
     return { state, text, suggestions, evidence, contents: redactValue(turn) };
   }
+  const finishGuarded = (candidate = '') => finish(guardedAnswer(candidate, evidence, message, state.slots, state.asked));
 
   // 3. Mỗi vòng gọi Gemini một lần. Tối đa 4 vòng và tổng cộng 6 yêu cầu gọi tool trong một lượt.
   let callCount = 0;
@@ -78,7 +79,7 @@ export async function runConversation(input: ConversationInput): Promise<Convers
     if (JSON.stringify(answer).length > 32_000) throw new AppError(503, 'AI_OUTPUT_LIMIT', 'Câu trả lời AI vượt giới hạn.');
     const text = answer.parts.filter(part => !part.thought).map(part => part.text ?? '').join('').trim();
     const redirect = readRedirect(text);
-    if (redirect === 'unclear' && empty.size) return finish(guardedAnswer('', evidence, message));
+    if (redirect === 'unclear' && empty.size) return finishGuarded();
     if (redirect) return local(redirectDecision(previous, redirect));
 
     // 5. Tách các functionCall để biết Gemini muốn gọi tool nào và với tham số gì.
@@ -88,7 +89,7 @@ export async function runConversation(input: ConversationInput): Promise<Convers
     const calls = answer.parts.flatMap(part => part.functionCall ? [part.functionCall] : []);
     if (calls.length) {
       // Nếu mô hình vẫn yêu cầu đúng các nguồn đã hết dữ liệu, kết thúc ngay bằng dữ liệu sẵn có.
-      if (calls.every(call => empty.has(call.name))) return finish(guardedAnswer('', evidence, message));
+      if (calls.every(call => empty.has(call.name))) return finishGuarded();
       callCount += calls.length;
       if (callCount > 6 || mode === 'NONE') throw new AppError(503, 'AI_TOOL_LIMIT', 'Yêu cầu cần quá nhiều thao tác. Bạn thử chia nhỏ câu hỏi nhé.');
       // 6. Backend gọi runTools() trong run-tools.ts để kiểm tra tham số rồi chạy từng tool.
@@ -115,7 +116,7 @@ export async function runConversation(input: ConversationInput): Promise<Convers
       return local({ state, reply: { text: NO_EVIDENCE, listings: [], sources: [] } });
     }
     // guardedAnswer() trong reply-guard.ts kiểm tra câu trả lời dựa trên dữ liệu của lượt này.
-    return finish(guardedAnswer(text, evidence, message)); // trả về kết quả cuối cùng cho chat.service.ts dòng 39, nơi gắn nguồn và lưu lịch sử.
+    return finishGuarded(text);
   }
   throw new AppError(503, 'AI_TOOL_LIMIT', 'AI chưa hoàn thành yêu cầu.');
 }
@@ -133,7 +134,7 @@ async function handleRateLimit(context: ToolContext, round: number, message: str
   await runTools([{ name: 'search_listings', args }], context, { keywordOnly: true });
   const items = (context.evidence[0]?.data as { items?: ListingCard[] } | undefined)?.items;
   if (!items) return;
-  return KEYWORD_SEARCH_NOTICE + '\n' + searchReply(context.state.slots, items).text;
+  return KEYWORD_SEARCH_NOTICE + '\n' + searchReply(context.state.slots, items, undefined, context.state.asked).text;
 }
 
 type ConversationResult = {

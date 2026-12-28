@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { redact, redactValue } from '../../../../../../src/common/security/redaction.js';
 import { inputReply, localDecision, CLARIFY, HELLOS, PRIVATE, SCOPES } from '../../../../../../src/features/ai/chat/services/guards/input-guard.js';
-import { emptyState } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
+import { emptyState, readState } from '../../../../../../src/features/ai/chat/services/conversation/chat-memory.js';
+import { emptySearchQuestion } from '../../../../../../src/features/ai/chat/services/tools/shopping.service.js';
 import { READ_POLICY } from '../../../../../../src/features/ai/chat/services/response/citations.js';
 import { NO_EVIDENCE, referencesMatch, guardedAnswer, type Evidence } from '../../../../../../src/features/ai/chat/services/guards/reply-guard.js';
 import { runConversation } from '../../../../../../src/features/ai/chat/services/conversation/chat-conversation.js';
@@ -172,17 +173,128 @@ test('no factual price, quota or policy answer without its own current evidence'
   }
   assert.equal(guardedAnswer('Hạn mức còn 5 tin.', []), NO_EVIDENCE);
 });
-test('empty search does not produce an invented product or claim there is no inventory', async () => {
+test('empty search asks for preferences without repeating invented products, prices or availability', async () => {
   const result = await runConversation({
-    provider: fake([call('search_listings', { q: 'Samsung' }), text('Có Samsung giá 1 triệu')]),
+    provider: fake([call('search_listings', { q: 'điện thoại', resultsOnly: true }),
+      text('Đã hết hàng. Có Samsung giá 1 triệu, bạn muốn mua không?')]),
     history: [],
-    message: 'Tìm Samsung',
+    message: 'tôi mua muốn điện thoại thì nên mua gì',
     declarations,
     execute: async () => ({ items: [] }),
     signal: signal(),
   });
-  assert.equal(result.text, NO_EVIDENCE);
+  assert.match(result.text, /chưa tìm thấy tin phù hợp trong lần tìm này.*dùng.*để làm gì\?/);
+  assert.doesNotMatch(result.text, /Samsung|triệu|hết hàng/i);
+  assert.deepEqual(result.contents.at(-1), text(result.text));
+  const next = await runConversation({
+    previous: result.state, history: result.contents, message: 'Chụp ảnh', declarations, signal: signal(),
+    provider: fake([call('search_listings', { q: '', refine: true, context: 'Chụp ảnh' }), text('[HỎI LẠI]')]),
+    execute: async (_, args) => {
+      assert.deepEqual(args, { q: 'điện thoại', context: 'Chụp ảnh' });
+      return { items: [] };
+    },
+  });
+  assert.match(next.text, /thương hiệu/);
+  const last = await runConversation({
+    previous: next.state, history: [...result.contents, ...next.contents], message: 'Hãng Demo', declarations, signal: signal(),
+    provider: fake([call('search_listings', { q: '', brand: 'Demo', refine: true, resultsOnly: true })]),
+    execute: async (_, args) => {
+      assert.deepEqual(args, { q: 'điện thoại', context: 'Chụp ảnh', brand: 'Demo' });
+      return { items: [] };
+    },
+  });
+  assert.match(last.text, /chưa tìm thấy tin nào phù hợp.*các hãng khác/);
 });
+
+test('only a successful, empty listing search allows a safe shopping question', () => {
+  const empty = [{ tool: 'search_listings', data: { items: [] } }];
+  const budget = 'Ngân sách của bạn có đủ mua máy X giá 9 triệu không?';
+  assert.match(guardedAnswer(budget, empty), /Bạn muốn chi khoảng bao nhiêu\?$/);
+  assert.doesNotMatch(guardedAnswer(budget, empty), /9 triệu|máy X/);
+  assert.match(guardedAnswer('Bạn muốn đổi hãng không?', empty), /thương hiệu/);
+  const known = { brand: 'Demo', maxPrice: '5000000', preferences: 'chụp ảnh' };
+  assert.match(guardedAnswer(budget, empty, '', known), /điều chỉnh ngân sách/);
+  assert.equal(guardedAnswer(budget, []), NO_EVIDENCE);
+  assert.equal(guardedAnswer(budget, [{ tool: 'search_listings', data: {} }]), NO_EVIDENCE);
+  assert.equal(guardedAnswer(budget, [{ tool: 'listing_details', data: { items: [] } }]), NO_EVIDENCE);
+  assert.equal(guardedAnswer(budget, [...empty, { tool: 'search_knowledge', data: { sources: [] } }]), NO_EVIDENCE);
+});
+/** Chạy nối tiếp nhiều lượt, lượt nào cũng tìm không ra tin. Trạng thái đi qua JSON như khi lưu DB. */
+async function emptyTurns(turns: { message: string; args: Record<string, unknown>; reply?: string }[]) {
+  const texts: string[] = [];
+  let previous = emptyState();
+  for (const { message, args, reply } of turns) {
+    const answers = [call('search_listings', { ...args, ...(!reply && { resultsOnly: true }) }), ...(reply ? [text(reply)] : [])];
+    const result = await runConversation({ previous, history: [], message, declarations, signal: signal(),
+      provider: fake(answers), execute: async () => ({ items: [] }) });
+    texts.push(result.text);
+    previous = readState(JSON.parse(JSON.stringify(result.state)));
+  }
+  return { texts, state: previous };
+}
+const BRAND = /ưu tiên thương hiệu nào/;
+const BUDGET = /chi khoảng bao nhiêu/;
+const NEED = /chủ yếu để làm gì/;
+
+test('empty search never repeats a question the buyer has answered with "any"', async () => {
+  const { texts, state } = await emptyTurns([
+    { message: 'Tìm điện thoại', args: { q: 'điện thoại' } },
+    { message: 'Chụp ảnh', args: { q: '', refine: true, context: 'chụp ảnh' } },
+    { message: 'Sao cũng được', args: { q: '', refine: true } },
+    { message: 'Tìm lại đi', args: { q: 'điện thoại' }, reply: 'Bạn thích hãng nào ạ?' },
+  ]);
+  assert.match(texts[0], NEED);
+  assert.match(texts[1], BRAND);
+  for (const later of texts.slice(2)) assert.doesNotMatch(later, /thương hiệu|để làm gì/);
+  assert.deepEqual(state.asked, ['need', 'brand']);
+});
+
+test('empty search respects "any brand" and "no budget limit" said up front, also on later turns', async () => {
+  const reply = 'Chưa có tin dù không giới hạn ngân sách. Bạn muốn đổi hãng hay ngân sách không?';
+  const { texts } = await emptyTurns([
+    { message: 'Tìm điện thoại chụp ảnh, hãng nào cũng được, không giới hạn ngân sách', args: { q: 'điện thoại', context: 'chụp ảnh' }, reply },
+    { message: 'Tìm lại giúp mình', args: { q: '', refine: true }, reply },
+  ]);
+  for (const text of texts) {
+    assert.doesNotMatch(text, BUDGET);
+    assert.doesNotMatch(text, BRAND);
+  }
+  const budgetFlow = await runConversation({ history: [], message: 'Tìm laptop, giá nào cũng được', declarations, signal: signal(),
+    provider: fake([call('search_listings', { q: 'laptop', askBudget: true }), text('Chưa có tin.')]), execute: async () => ({ items: [] }) });
+  assert.doesNotMatch(budgetFlow.text, /ngân sách|bao nhiêu/);
+});
+
+test('a budget question that was already asked is not asked again after an empty search', async () => {
+  const first = await runConversation({ history: [], message: 'Tìm laptop', declarations, signal: signal(),
+    provider: fake([call('search_listings', { q: 'laptop', askBudget: true })]), execute: async () => assert.fail('chưa được tìm') });
+  assert.match(first.text, /khoảng ngân sách nào/);
+  const next = await runConversation({ previous: first.state, history: [], message: 'Mình chưa biết', declarations, signal: signal(),
+    provider: fake([call('search_listings', { q: '', refine: true }), text('Ngân sách của bạn là bao nhiêu?')]), execute: async () => ({ items: [] }) });
+  assert.doesNotMatch(next.text, BUDGET);
+});
+
+test('a new product starts its own questions', async () => {
+  const { texts } = await emptyTurns([
+    { message: 'Tìm điện thoại', args: { q: 'điện thoại' } },
+    { message: 'Tìm tủ lạnh', args: { q: 'tủ lạnh' } },
+  ]);
+  for (const text of texts) assert.match(text, NEED);
+});
+
+test('a named brand or model is not asked for its brand', () => {
+  const ask = (query: string, more = {}, candidate = '') => emptySearchQuestion({ query, ...more }, candidate);
+  assert.doesNotMatch(ask('iPhone 13'), /ưu tiên thương hiệu|để làm gì/);
+  assert.match(ask('iPhone 13', { maxPrice: '5000000' }), /điều chỉnh ngân sách/);
+  assert.match(ask('Samsung', {}, 'Bạn thích hãng nào?'), NEED);
+  assert.doesNotMatch(ask('MacBook', { preferences: 'học tập' }), BRAND);
+  assert.match(ask('điện thoại', {}, 'Bạn thích hãng nào?'), BRAND);
+});
+
+test('an empty search with a condition filter suggests relaxing the filters', () => {
+  assert.match(emptySearchQuestion({ query: 'iPhone', condition: 'LIKE_NEW', maxPrice: '10000000' }), /bỏ lọc tình trạng hoặc nới ngân sách/);
+  assert.equal(emptySearchQuestion({ query: 'iPhone', condition: 'LIKE_NEW' }), 'Bạn thử bỏ lọc tình trạng nhé.');
+});
+
 test('exact money normalization rejects made-up prices, quotas, identifiers and citations', () => {
   assert.ok(referencesMatch('Samsung giá 2 triệu, mã tin: ' + product.id, evidence));
   assert.ok(referencesMatch('Giá 2.000.000 đ', evidence));

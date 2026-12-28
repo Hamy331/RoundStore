@@ -190,3 +190,45 @@ test('AI review job refuses clear violations once and notifies the seller', asyn
   await reviewPendingListings(provider, 50);
   assert.equal((await state('auto-contact')).status, 'PENDING', 'lần hai để admin quyết định');
 });
+
+test('six-photo review publishes a matching set and queues separate items or incomplete checks', async () => {
+  const { api, tokens } = ctx;
+  const { prisma } = await import('../../src/lib/prisma.js');
+  const { putObject } = await import('../../src/services/storage.service.js');
+  const { reviewPendingListings } = await import('../../src/features/listings/services/ai-review.service.js');
+  const { default: sharp } = await import('sharp');
+  // Các tài khoản dùng ở những test trước đã bị từ chối tin trong 30 ngày.
+  const seller = await prisma.user.create({ data: {
+    email: 'photo-seller@restore.test', username: 'photo_seller', fullName: 'Photo Seller',
+    password: 'unused', role: 'USER', status: 'ACTIVE', phoneVerifiedAt: new Date(),
+  } });
+  const photos = await Promise.all(Array.from({ length: 6 }, async (_, i) => {
+    const name = `${String(i).padStart(36, '0')}.png`;
+    const bytes = await sharp({ create: { width: 10, height: 10, channels: 3, background: { r: i, g: 0, b: 0 } } }).png().toBuffer();
+    await putObject('listings', name, bytes);
+    return `/api/v1/listings/media/${name}`;
+  }));
+  for (const id of ['bundle', 'separate', 'incomplete']) {
+    await prisma.listing.create({ data: {
+      id, title: `Bộ bàn ghế ${id}`, ownerId: seller.id, categoryId: 'furniture', description: 'Bán cả bộ.',
+      price: 4_000_000, condition: 'USED_GOOD', status: 'PENDING', images: photos, location: SAIGON,
+    } });
+  }
+  const provider = { generateJson: async (_system: unknown, parts: { text?: string }[]) => {
+    const { title } = JSON.parse(parts.at(-1)!.text!);
+    const photoChecks = Array(parts.length - 1).fill('MATCH');
+    if (title.endsWith('separate')) photoChecks[5] = 'DIFFERENT';
+    if (title.endsWith('incomplete')) photoChecks.pop();
+    return { value: { title, description: '', condition: 'USED_GOOD', prohibited: false, mismatch: false, photoChecks, reason: '' } };
+  } } as unknown as Parameters<typeof reviewPendingListings>[0];
+  await reviewPendingListings(provider, 50);
+  const listing = await prisma.listing.findUniqueOrThrow({ where: { id: 'bundle' } });
+  assert.equal(listing.status, 'AVAILABLE');
+  const items = (await api.get('/admin/listings?status=PENDING&ai=1', { token: tokens.admin })).body.data.items;
+  for (const [id, verdict] of [['separate', 'MISMATCH'], ['incomplete', 'UNKNOWN']]) {
+    const item = items.find((row: { id: string }) => row.id === id);
+    assert.equal(item.aiReview.verdict, verdict);
+    assert.equal(item.aiReview.images, 6);
+  }
+  assert.equal(await reviewPendingListings(provider, 50), 0);
+});

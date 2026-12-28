@@ -5,7 +5,7 @@ import { assertDraftQuota, draftQuota } from '../../commerce/index.js';
 import { releaseListingHold } from '../../credits/index.js';
 import { DraftInput, toOwnerListingDto } from '../listing.dto.js';
 import { DRAFT_EDITABLE } from '../listing.type.js';
-import { createInput, validateAttributes } from '../listing.validator.js';
+import { assertImageLimit, createInput, validateAttributes } from '../listing.validator.js';
 import { resolveSubcategory } from '../../catalog/category-tree.js';
 import * as listingRepository from '../repositories/listing.repository.js';
 import { removeStoredImages } from './image.service.js';
@@ -67,6 +67,7 @@ export async function publishDraft(ownerId: string, id: string, payWithCredits =
     if (current.status === ListingStatus.PENDING) return listingRepository.findSelected(tx, id);
     if (current.status !== ListingStatus.DRAFT) throw new AppError(409, 'DRAFT_CHANGED', 'Tin này không còn là bản nháp.');
     if (!current.images.length) throw new AppError(400, 'INVALID_LISTING', 'Cần ít nhất một ảnh để đăng tin.', 'images');
+    assertImageLimit(current.images.length);
     const location = current.location as Record<string, unknown> | null;
     const data = createInput({
       title: current.title, description: current.description,

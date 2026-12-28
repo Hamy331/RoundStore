@@ -7,8 +7,8 @@ import { putObject, readStored, removeObject, type ThumbWidth } from '../../../s
 import { configuredProvider } from '../../ai/shared/gemini.provider.js';
 import { resolveSubcategory } from '../../catalog/category-tree.js';
 import { AI_COMPOSE_MAX_IMAGES, composeFields, composeSuggestion } from '../../ai/write/write.service.js';
-import { IMAGE_EDITABLE, IMAGE_NAME, IMAGE_PREFIX, MAX_IMAGE_BYTES, MAX_IMAGES } from '../listing.type.js';
-import { orderedImages, type AiComposeBody } from '../listing.validator.js';
+import { IMAGE_EDITABLE, IMAGE_NAME, IMAGE_PREFIX, MAX_IMAGE_BYTES } from '../listing.type.js';
+import { assertImageLimit, orderedImages, type AiComposeBody } from '../listing.validator.js';
 import * as listingRepository from '../repositories/listing.repository.js';
 
 /** Ảnh tin nằm ở khu 'listings' của storage (ổ đĩa hoặc Cloudinary, theo STORAGE_DRIVER) */
@@ -114,7 +114,7 @@ async function saveImages(ownerId: string, id: string, editable: Awaited<ReturnT
 export async function addImage(ownerId: string, id: string, contentType: string | undefined, bytes: unknown) {
   const extension = imageExtension(contentType, bytes);
   const editable = await requireImageEditable(ownerId, id);
-  if (editable.images.length >= MAX_IMAGES) throw new AppError(409, 'IMAGE_LIMIT', 'Mỗi tin được tối đa 20 ảnh.');
+  assertImageLimit(editable.images.length + 1);
   const filename = `${randomUUID()}.${extension}`;
   try {
     await putObject(AREA, filename, bytes as Buffer);

@@ -11,6 +11,7 @@
     "jsonwebtoken": "^9.0.3",
     "pg": "^8.23.1",
     "resend": "^6.30.0",
+    "sharp": "^0.35.6",
     "socket.io": "^4.8.4",
     "swagger-jsdoc": "^6.3.0",
     "swagger-ui-express": "^5.0.1",
