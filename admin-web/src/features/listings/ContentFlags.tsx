@@ -25,14 +25,18 @@ const priceText = (warning: PriceWarning) =>
  */
 export type AiReview = { verdict: 'OK' | 'SUSPECT' | 'MISMATCH' | 'UNKNOWN'; reason: string; checkedAt: string };
 
-const aiText = (review: AiReview) =>
-  `${review.verdict === 'MISMATCH' ? 'AI thấy ảnh không khớp tiêu đề hoặc danh mục' : 'AI xem ảnh nghi là hàng cấm'}: ${
-    review.reason || 'không nêu lý do'
-  } (AI có thể nhầm)`;
+const reviewLabels = {
+  SUSPECT: 'AI nghi hàng cấm',
+  MISMATCH: 'Ảnh không khớp',
+  UNKNOWN: 'Cần kiểm tra ảnh',
+};
 
-/** AI nghi hàng cấm hoặc ảnh không khớp: hiện thẻ và giải thích */
-const aiWarns = (review?: AiReview | null): review is AiReview =>
-  review?.verdict === 'SUSPECT' || review?.verdict === 'MISMATCH';
+type Warning = AiReview & { verdict: keyof typeof reviewLabels };
+const aiWarns = (review?: AiReview | null): review is Warning =>
+  !!review && review.verdict in reviewLabels;
+
+const aiText = (review: Warning) =>
+  `${reviewLabels[review.verdict]}: ${review.reason || 'Cần quản trị viên xem lại.'} (AI có thể nhầm)`;
 
 const IGNORED = 'Người đăng đã được cảnh báo nhưng vẫn gửi';
 
@@ -66,8 +70,8 @@ export function FlagTags({
   return (
     <Space size={4} wrap>
       {warned && (
-        <Tag color={ai.verdict === 'MISMATCH' ? 'orange' : 'magenta'} title={aiText(ai)}>
-          {ai.verdict === 'MISMATCH' ? 'Ảnh không khớp' : 'AI nghi hàng cấm'}
+        <Tag color={ai.verdict === 'SUSPECT' ? 'magenta' : 'orange'} title={aiText(ai)}>
+          {reviewLabels[ai.verdict]}
         </Tag>
       )}
       {price && (

@@ -37,7 +37,7 @@ export const IMAGE_EDITABLE: readonly ListingStatus[] = [
 
 /** Ảnh tin đăng, lưu qua services/storage.service (ổ đĩa hoặc Cloudinary) */
 export const IMAGE_PREFIX = '/api/v1/listings/media/';
-export const MAX_IMAGES = 20;
+export const MAX_IMAGES = 6;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const IMAGE_NAME = /^[0-9a-f-]{36}\.(jpg|png|webp)$/;
 

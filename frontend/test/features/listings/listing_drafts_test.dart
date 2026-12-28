@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:restore/data/models/enums/listing_status.dart';
+import 'package:restore/data/models/listing_model.dart';
 import 'package:restore/features/listings/bloc/create_listing/create_listing_bloc.dart';
 import 'package:restore/features/listings/bloc/create_listing/create_listing_event.dart';
 import 'package:restore/features/listings/bloc/create_listing/create_listing_state.dart';
@@ -32,6 +33,26 @@ void main() {
     for (final item in (await repository.mine(status: 'DRAFT')).items) {
       await repository.deleteDraft(item.id);
     }
+  });
+
+  test('old listings and drafts keep the first six photos in order', () {
+    final photos = List.generate(8, (i) => 'https://api.test/$i.jpg');
+    final listing = ListingModel.fromJson({'id': 'old', 'images': photos});
+    expect(listing.images, photos.take(6));
+    final draft = ListingDraft.fromListing(listing);
+    expect(draft.images, photos.take(6));
+    expect(draft.coverImage, photos.first);
+  });
+
+  test('adding photos across selections stops at six', () async {
+    final bloc = _bloc(MockListingsRepository(latency: Duration.zero));
+    addTearDown(bloc.close);
+    final photos = List.generate(8, (i) => '/tmp/$i.jpg');
+    bloc.add(PhotosAdded(photos.take(4).toList()));
+    await _until(bloc, (s) => s.draft.images.length == 4);
+    bloc.add(PhotosAdded(photos.skip(4).toList()));
+    final state = await _until(bloc, (s) => s.draft.images.length > 4);
+    expect(state.draft.images, photos.take(6));
   });
 
   test('unsaved changes: none for an empty form, tracked after save', () async {

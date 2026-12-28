@@ -9,7 +9,7 @@ export type PendingReview = { id: string; kind: 'LISTING' | 'REVISION'; title: s
  * [batch] tin / bản sửa chờ duyệt chưa có kết quả AI (hoặc đã đổi nội dung), gửi sớm trước.
  * Công thức hash phải khớp contentHash trong ai-review.service.
  */
-export const findPendingReviews = (batch: number) =>
+export const findPendingReviews = (batch: number, promptVersion: number) =>
   prisma.$queryRaw<PendingReview[]>`
     SELECT id, kind, title, description, images, category, hash, "ownerId", "categoryId", price, flagged, version FROM (
       SELECT l.id, 'LISTING' AS kind, l.title, l.description, l.images, c.name AS category, l."updatedAt" AS since,
@@ -25,6 +25,7 @@ export const findPendingReviews = (batch: number) =>
       WHERE r.status = 'PENDING'
     ) pending
     WHERE review IS NULL OR review->>'hash' IS DISTINCT FROM hash
+       OR review->>'promptVersion' IS DISTINCT FROM ${String(promptVersion)}
     ORDER BY since LIMIT ${batch}`;
 
 /*

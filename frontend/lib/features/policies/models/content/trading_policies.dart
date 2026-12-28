@@ -1,4 +1,5 @@
 import 'package:restore/core/constants/app_icons.dart';
+import 'package:restore/data/models/listing_model.dart';
 
 import '../policy_models.dart';
 
@@ -15,7 +16,7 @@ const listingsPolicy = Policy(
   group: PolicyGroup.trading,
   icon: AppIcons.listings,
   title: _T('Đăng bán và quản lý tin', 'Listing and managing items'),
-  revisedDate: _T('23/12/2026', '23 Dec 2026'),
+  revisedDate: _T('28/12/2026', '28 Dec 2026'),
   summary: _T(
     'Điều kiện đăng, duyệt tin, lượt đăng và thời gian hiển thị.',
     'Listing rules, review, posting quota and display time.',
@@ -32,8 +33,8 @@ const listingsPolicy = Policy(
           'A verified phone number on your account.',
         ),
         _T(
-          'Ít nhất 1 ảnh sản phẩm, tối đa 20 ảnh.',
-          'At least 1 photo of the item, 20 at most.',
+          'Mỗi tin cần ít nhất 1 ảnh sản phẩm và được đăng tối đa ${ListingModel.maxImages} ảnh.',
+          'Each listing must include 1 to ${ListingModel.maxImages} photos of the item.',
         ),
         _T('Tiêu đề từ 5 đến 70 ký tự.', 'A title of 5 to 70 characters.'),
         _T(

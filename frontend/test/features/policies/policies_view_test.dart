@@ -166,7 +166,8 @@ void main() {
           size: const Size(1200, 3000),
           location: '/policies?section=$id',
         );
-        expect(find.text('Cập nhật ngày 23/12/2026'), findsWidgets, reason: id);
+        final date = id == 'listings' ? '28/12/2026' : '23/12/2026';
+        expect(find.text('Cập nhật ngày $date'), findsWidgets, reason: id);
         expect(find.textContaining('được hệ thống tự duyệt'), findsOneWidget);
       }
     },
@@ -194,7 +195,12 @@ void main() {
       location: '/policies?section=listings',
     );
     expect(find.text('Cần có gì để gửi tin duyệt'), findsWidgets);
-    for (final text in ['đã được xác minh', 'Ít nhất 1 ảnh', 'địa chỉ']) {
+    for (final text in [
+      'đã được xác minh',
+      'ít nhất 1 ảnh',
+      'tối đa 6 ảnh',
+      'địa chỉ',
+    ]) {
       expect(find.textContaining(text), findsWidgets, reason: text);
     }
     expect(find.textContaining('Mô tả không bắt buộc'), findsOneWidget);

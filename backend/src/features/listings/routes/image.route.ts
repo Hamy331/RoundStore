@@ -35,7 +35,7 @@ const composeLimit = rateLimit([{
 imageRouter.get('/media/:filename', optionalAuth, validate({ params: mediaParams }), imageController.read);
 
 /**
- * Thêm ảnh vào cuối danh sách (tối đa 20 ảnh, 5 MB). Tin không phải nháp quay lại chờ duyệt
+ * Thêm ảnh vào cuối danh sách (tối đa 6 ảnh mỗi tin, 5 MB mỗi ảnh). Tin không phải nháp quay lại chờ duyệt
  *
  * Header: Content-Type: image/jpeg | image/png | image/webp, body là byte ảnh
  *

@@ -54,7 +54,7 @@ class ListingLabeledField extends StatelessWidget {
   final Widget child;
   final String? errorText;
 
-  /// Nội dung nhỏ bên phải nhãn (VD số ảnh 2/20)
+  /// Nội dung nhỏ bên phải nhãn (VD số ảnh 2/6)
   final Widget? trailing;
 
   @override

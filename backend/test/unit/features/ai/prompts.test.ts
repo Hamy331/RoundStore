@@ -11,7 +11,7 @@ test('every prompt file is loaded with its id, version and text', () => {
     assert.ok(loaded.text.length > 100, id);
     assert.ok(!loaded.text.startsWith('---'), id);
   }
-  assert.equal(prompt('review').version, 3);
+  assert.equal(prompt('review').version, 4);
   assert.match(prompt('review').text, /mismatch:/);
 });
 

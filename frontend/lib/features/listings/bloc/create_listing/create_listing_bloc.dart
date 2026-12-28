@@ -203,6 +203,7 @@ class CreateListingBloc extends Bloc<CreateListingEvent, CreateListingState>
   }
 
   void _onPhotosAdded(PhotosAdded event, Emitter<CreateListingState> emit) {
+    if (state.draft.images.length >= ListingDraft.maxImages) return;
     final images = [
       ...state.draft.images,
       ...event.paths.where((path) => !state.draft.images.contains(path)),

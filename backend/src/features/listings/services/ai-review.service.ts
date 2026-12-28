@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import sharp from 'sharp';
 import type { Prisma } from '@prisma/client';
 import { contentTypeOf, getObject } from '../../../services/storage.service.js';
 import type { GeminiProvider } from '../../ai/shared/gemini.provider.js';
 import type { ListingInspection } from '../../ai/review/review.type.js';
 import { AI_MAX_IMAGES, inspectListing } from '../../ai/review/review.service.js';
+import { prompt } from '../../ai/prompts/prompt.service.js';
 import { IMAGE_NAME, IMAGE_PREFIX } from '../listing.type.js';
 import * as aiReviewRepository from '../repositories/ai-review.repository.js';
 import { autoApprove, autoRefuse } from './moderation.service.js';
@@ -17,7 +19,7 @@ import { autoApprove, autoRefuse } from './moderation.service.js';
  */
 
 /** Kết quả lưu ở Listing.aiReview / ListingRevision.aiReview; images: số ảnh AI xem được (kết quả cũ không có) */
-type StoredReview = { hash: string; verdict: AiVerdict; reason: string; checkedAt: string; images?: number };
+type StoredReview = { hash: string; verdict: AiVerdict; reason: string; checkedAt: string; images?: number; promptVersion?: number };
 /**
  * Kết quả trả cho trang quản trị: OK, SUSPECT (nghi hàng cấm, kèm lý do), MISMATCH (ảnh không khớp tiêu đề hoặc
  * danh mục, kèm lý do), UNKNOWN (AI không trả lời được)
@@ -26,12 +28,16 @@ export type AiReview = Omit<StoredReview, 'hash'>;
 
 export type AiVerdict = 'OK' | 'SUSPECT' | 'MISMATCH' | 'UNKNOWN';
 
-/** Kết luận từ kết quả AI; hàng cấm xếp trước ảnh không khớp */
-export const verdictOf = (result: ListingInspection | null): AiVerdict =>
-  !result ? 'UNKNOWN' : result.prohibited ? 'SUSPECT' : result.mismatch ? 'MISMATCH' : 'OK';
+/** Ưu tiên cờ hàng cấm và ảnh không khớp. Chỉ kết luận OK khi đã kiểm tra đủ. */
+export function verdictOf(result: ListingInspection | null, complete = true): AiVerdict {
+  if (!result) return 'UNKNOWN';
+  if (result.prohibited) return 'SUSPECT';
+  if (result.mismatch) return 'MISMATCH';
+  return complete && !result.incomplete ? 'OK' : 'UNKNOWN';
+}
 
-/** Ảnh gửi AI không quá ngần này byte tổng cộng (giới hạn yêu cầu của Gemini là 20 MB sau base64) */
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+/** Chia đều 8 MiB cho cả bộ ảnh trước khi mã hóa base64. */
+const REVIEW_BYTES = 8 * 1024 * 1024;
 
 /** Cùng công thức với md5(...) trong SQL của aiReviewRepository.findPendingReviews */
 const contentHash = ({ title, description, images }: { title: string; description: string; images: string[] }) =>
@@ -45,17 +51,25 @@ export function aiReviewFor(row: { title: string; description: string; images: s
   return rest;
 }
 
-/** Ảnh đầu của tin đọc được từ storage, tối đa AI_MAX_IMAGES ảnh và MAX_IMAGE_BYTES */
-async function readImages(urls: string[]) {
-  const images: { mimeType: string; data: Buffer }[] = [];
-  let total = 0;
-  for (const url of urls) {
+/** Chỉ thu nhỏ bản gửi AI. Giữ thứ tự để số ảnh trong lý do khớp với ảnh của tin. */
+export async function readReviewImages(urls: string[], read = getObject) {
+  const images: { mimeType: string; data: Buffer; position: number }[] = [];
+  const budget = Math.floor(REVIEW_BYTES / Math.max(1, urls.length));
+  for (const [index, url] of urls.slice(0, AI_MAX_IMAGES).entries()) {
+    const position = index + 1;
     const name = url.slice(IMAGE_PREFIX.length);
-    if (images.length >= AI_MAX_IMAGES || !url.startsWith(IMAGE_PREFIX) || !IMAGE_NAME.test(name)) continue;
-    const data = await getObject('listings', name).catch(() => null);
-    if (!data || total + data.length > MAX_IMAGE_BYTES) continue;
-    total += data.length;
-    images.push({ mimeType: contentTypeOf(name), data });
+    if (!url.startsWith(IMAGE_PREFIX) || !IMAGE_NAME.test(name)) continue;
+    const data = await read('listings', name).catch(() => null);
+    if (!data?.length) continue;
+    if (data.length <= budget) {
+      images.push({ mimeType: contentTypeOf(name), data, position });
+      continue;
+    }
+    const resized = await sharp(data, { limitInputPixels: 64_000_000 })
+      .rotate().resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
+      .flatten({ background: 'white' }).jpeg({ quality: 85 }).toBuffer().catch(() => null);
+    if (!resized || resized.length > budget) continue;
+    images.push({ mimeType: 'image/jpeg', data: resized, position });
   }
   return images;
 }
@@ -66,14 +80,19 @@ async function readImages(urls: string[]) {
  * Lỗi nhà cung cấp (hạn mức, mạng) ném ra để dừng lượt này, lượt sau thử lại.
  */
 export async function reviewPendingListings(provider: GeminiProvider, batch = 5) {
-  const rows = await aiReviewRepository.findPendingReviews(batch);
+  const promptVersion = prompt('review').version;
+  const rows = await aiReviewRepository.findPendingReviews(batch, promptVersion);
   for (const row of rows) {
-    const images = await readImages(row.images);
+    const images = await readReviewImages(row.images);
     const result = await inspectListing(provider, images,
       { category: row.category, title: row.title, description: row.description }, AbortSignal.timeout(60_000));
+    const complete = images.length > 0 && images.length === row.images.length;
+    const verdict = verdictOf(result, complete);
     const review: StoredReview = {
-      hash: row.hash, verdict: verdictOf(result),
-      reason: result?.reason ?? '', checkedAt: new Date().toISOString(), images: images.length,
+      hash: row.hash, promptVersion, verdict,
+      reason: !complete && verdict === 'UNKNOWN' ? `Chỉ đọc được ${images.length}/${row.images.length} ảnh. Cần kiểm tra thủ công.`
+        : result?.reason ?? 'AI chưa trả về kết quả hợp lệ.',
+      checkedAt: new Date().toISOString(), images: images.length,
     };
     // SQL thô để không đổi updatedAt: admin dùng updatedAt để biết tin có bị sửa từ lúc mở không
     if (row.kind === 'LISTING') {
@@ -84,7 +103,7 @@ export async function reviewPendingListings(provider: GeminiProvider, batch = 5)
     // AI bị chặn không xem được (blocked) thì không tính là AI đã kết luận hàng cấm
     if (await autoRefuse(row, !!result?.prohibited && !result.blocked, review.reason)) continue;
     // Chỉ tự duyệt khi AI xem được mọi ảnh đã gửi (ảnh không đọc được thì để admin xem)
-    if (review.verdict === 'OK' && images.length > 0 && images.length === Math.min(row.images.length, AI_MAX_IMAGES)) {
+    if (review.verdict === 'OK') {
       await autoApprove(row);
     }
   }

@@ -9,7 +9,7 @@ import 'package:restore/data/models/listing_model.dart';
 /// Dữ liệu tin đăng đang soạn, dùng chung cho cả 3 bước (danh mục, thông
 /// tin sản phẩm, xem trước & đăng)
 class ListingDraft extends Equatable {
-  static const int maxImages = 20;
+  static const int maxImages = ListingModel.maxImages;
   static const int minTitleLength = 5;
   static const int maxTitleLength = 70;
   static const int maxDescriptionLength = 1500;
@@ -108,7 +108,7 @@ class ListingDraft extends Equatable {
       subcategoryId: model.subcategoryId ?? '',
       title: model.title,
       description: model.description,
-      images: model.images,
+      images: model.images.take(maxImages).toList(),
       isFree: model.isFree,
       price: hasPrice ? model.price : null,
       fixedPrice: model.allowSale && !model.isFree && !model.isNegotiable,
