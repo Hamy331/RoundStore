@@ -354,6 +354,38 @@ test('spoken comparisons work for every category, not only phones', () => {
   }
 });
 
+test('vehicle comparisons may state mileage and year gaps, only when they match the data', () => {
+  const sh = { id: 'a', title: 'Honda SH 160i', price: '96000000', condition: 'LIKE_NEW',
+    specs: ['Năm sản xuất: 2023', 'Số km đã đi: 4000 km', 'Loại xe: Tay ga', 'Còn giấy tờ chính chủ'] };
+  const ex = { id: 'b', title: 'Yamaha Exciter 155', price: '41000000', condition: 'USED_GOOD',
+    specs: ['Năm sản xuất: 2022', 'Số km đã đi: 18000 km', 'Loại xe: Tay côn / Moto', 'Còn giấy tờ chính chủ'] };
+  const data: Evidence[] = [{ tool: 'listing_details', data: { items: [sh, ex] } }];
+  for (const reply of [
+    'Honda SH 160i đi ít hơn 14.000 km và mới hơn 1 năm.',
+    'Yamaha Exciter 155 đã đi nhiều hơn khoảng 14.000 km, cũ hơn 1 năm.',
+    'Hai xe chênh nhau 14.000km.',
+    'Honda SH 160i giá 96.000.000 đ, còn Yamaha Exciter 155 rẻ hơn 55.000.000 đ.',
+  ]) assert.equal(guardedAnswer(reply, data), reply);
+  for (const wrong of [
+    'Honda SH 160i đi nhiều hơn 14.000 km.',
+    'Honda SH 160i đi ít hơn 9.000 km.',
+    'Honda SH 160i đã đi 14.000 km.',
+    'Honda SH 160i đã đi hơn 14.000 km.',
+    'Yamaha Exciter 155 mới đi 5.000km.',
+    'Yamaha Exciter 155 mới hơn 1 năm.',
+    'Honda SH 160i mới hơn 3 năm.',
+    'Honda SH 160i được bảo dưỡng ít hơn 14.000 lần.',
+    'Honda SH 160i rẻ hơn 55.000.000 đ.',
+  ]) assert.notEqual(guardedAnswer(wrong, data), wrong, wrong);
+  assert.equal(guardedAnswer('Giá 1 đ.', data), [
+    'Yamaha Exciter 155 giá 41.000.000 đ, rẻ hơn 55.000.000 đ so với Honda SH 160i (96.000.000 đ).',
+    'Cả hai đều còn giấy tờ chính chủ.',
+    'Honda SH 160i ở tình trạng như mới, năm sản xuất 2023, đã đi 4.000 km, loại xe tay ga.',
+    'Yamaha Exciter 155 ở tình trạng ít sử dụng, năm sản xuất 2022, đã đi 18.000 km, loại xe tay côn / Moto.',
+    'Nếu ưu tiên giá, bạn có thể chọn Yamaha Exciter 155. Nếu muốn món còn mới hơn thì Honda SH 160i hợp hơn.',
+  ].join('\n'));
+});
+
 test('products without a brand field are never asked for a brand, pets are not asked what they are for', async () => {
   const catalog = [
     { id: 'pets', name: 'Thú cưng', subcategories: [{ id: 'cat', name: 'Mèo', unbranded: true }] },

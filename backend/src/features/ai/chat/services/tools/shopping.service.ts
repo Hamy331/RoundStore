@@ -151,32 +151,49 @@ export function searchReply(slots: Slots, cards: ListingCard[], message?: string
 const CONDITION_ORDER = ['NEW', 'LIKE_NEW', 'USED_GOOD', 'USED_FAIR', 'FOR_PARTS'];
 const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
+/** “Số km đã đi: 4000 km” → “đã đi 4.000 km”. Nhãn chưa có cách nói riêng thì giữ nguyên nhãn. */
+function specPhrase(spec: string) {
+  const [, label, raw] = spec.match(/^([^:]+): (.+)$/) ?? [];
+  if (!label) return lowerFirst(spec);
+  const key = foldSpaces(label);
+  if (/^nam (?:san xuat|dang ky)/.test(key)) return `${lowerFirst(label)} ${raw}`;
+  const value = raw.replace(/^\d{4,}(?= |$)/, digits => Number(digits).toLocaleString('vi-VN'));
+  if (key.startsWith('so km')) return `đã đi ${value}${/km/i.test(value) ? '' : ' km'}`;
+  if (key === 'tinh trang pin') return `pin ${value}`;
+  if (key === 'mau sac') return `màu ${lowerFirst(value)}`;
+  if (/^loai\b/.test(key)) return `${lowerFirst(label)} ${lowerFirst(value)}`;
+  return `${lowerFirst(label)} ${value}`;
+}
+
 /** So sánh bằng lời, dùng khi câu Gemini viết không khớp dữ liệu. Chỉ ghép từ trường có sẵn của tin. */
 function compareReply(items: Details[]) {
   const lines: string[] = [];
   const sorted = [...items].sort((a, b) => (a.isFree ? 0 : Number(a.price)) - (b.isFree ? 0 : Number(b.price)));
-  const cheapest = sorted[0], other = sorted[1];
+  const [cheapest, other] = sorted;
+  const all = items.length === 2 ? 'Cả hai' : `Cả ${items.length} tin`;
   const samePrice = sorted.every(item => price(item) === price(cheapest));
-  if (samePrice) lines.push(`Các tin này cùng giá ${price(cheapest)}.`);
-  else if (items.length === 2 && !cheapest.isFree) {
+  if (samePrice) lines.push(cheapest.isFree ? `${all} đều được cho miễn phí.` : `${all} đều có giá ${price(cheapest)}.`);
+  else if (items.length === 2 && cheapest.isFree) lines.push(`${cheapest.title} được cho miễn phí, còn ${other.title} giá ${price(other)}.`);
+  else if (items.length === 2) {
     const gap = (Number(other.price) - Number(cheapest.price)).toLocaleString('vi-VN');
     lines.push(`${cheapest.title} giá ${price(cheapest)}, rẻ hơn ${gap} đ so với ${other.title} (${price(other)}).`);
-  } else lines.push(`Xếp từ rẻ đến đắt: ${sorted.map(item => `${item.title} (${price(item)})`).join(', ')}.`);
+  } else lines.push(`Xếp từ rẻ đến đắt thì có ${sorted.map(item => `${item.title} (${price(item)})`).join(', ')}.`);
 
   const known = items.filter(item => item.condition && CONDITION_NAMES[item.condition]);
   const rank = (item: Details) => CONDITION_ORDER.indexOf(item.condition!);
-  const name = (item: Details) => lowerFirst(CONDITION_NAMES[item.condition!]);
+  const conditionOf = (item: Details) => `ở tình trạng ${lowerFirst(CONDITION_NAMES[item.condition!])}`;
   const sameCondition = known.length === items.length && known.every(item => item.condition === known[0].condition);
-  if (sameCondition) lines.push(`Về tình trạng, các tin đều ghi là ${name(known[0])}.`);
-  else if (known.length) lines.push(`Về tình trạng, ${known.map(item => `${item.title} ghi là ${name(item)}`).join(', còn ')}.`);
 
+  // Bỏ thông số đã nằm trong tên tin, ví dụ “Áo khoác size M”.
+  const inTitle = (item: Details, spec: string) => ` ${foldKey(item.title ?? '')} `.includes(` ${foldKey(spec.split(': ').at(-1)!)} `);
   const shared = (items[0].specs ?? []).filter(spec => items.every(item => item.specs?.includes(spec)));
-  if (shared.length) lines.push(`Điểm giống nhau là ${shared.map(lowerFirst).join(', ')}.`);
+  const common = shared.filter(spec => !items.every(item => inTitle(item, spec))).slice(0, 4).map(specPhrase);
+  if (sameCondition) common.unshift(conditionOf(known[0]));
+  if (common.length) lines.push(`${all} đều ${sentenceStart(common)}.`);
   for (const item of items) {
-    // Bỏ thông số đã nằm trong tên tin, ví dụ “Áo khoác size M”.
-    const title = ` ${foldKey(item.title ?? '')} `;
-    const own = (item.specs ?? []).filter(spec => !shared.includes(spec) && !title.includes(` ${foldKey(spec.split(': ').at(-1)!)} `)).slice(0, 5);
-    if (own.length) lines.push(`${item.title} ghi ${own.map(spec => lowerFirst(spec).replace(': ', ' ')).join(', ')}.`);
+    const own = (item.specs ?? []).filter(spec => !shared.includes(spec) && !inTitle(item, spec)).slice(0, 5).map(specPhrase);
+    if (!sameCondition && known.includes(item)) own.unshift(conditionOf(item));
+    if (own.length) lines.push(`${item.title} ${sentenceStart(own)}.`);
   }
 
   const best = [...known].sort((a, b) => rank(a) - rank(b))[0];
@@ -185,6 +202,11 @@ function compareReply(items: Details[]) {
       : `Nếu ưu tiên giá, bạn có thể chọn ${cheapest.title}. Nếu muốn món còn mới hơn thì ${best.title} hợp hơn.`);
   }
   return lines.join('\n');
+}
+
+/** Ghép các ý thành vế sau của câu, thêm “có” khi ý đầu là danh từ: “có dung lượng 128 GB, pin 98%”. */
+function sentenceStart(phrases: string[]) {
+  return (/^(?:ở|đã|còn|được|bao|hết|chưa|có) /.test(phrases[0]) ? '' : 'có ') + phrases.join(', ');
 }
 
 /** Chi tiết một tin gồm giá, tình trạng, thông số đã đổi nhãn và đoạn đầu mô tả. Từ hai tin trở lên thì so sánh bằng lời. */
