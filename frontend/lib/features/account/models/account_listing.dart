@@ -28,6 +28,7 @@ class AccountListing extends Equatable {
     required this.views,
     required this.image,
     this.createdAt,
+    this.publishedAt,
     this.status = AccountListingStatus.visible,
     this.categoryId,
     this.subcategoryId,
@@ -44,6 +45,7 @@ class AccountListing extends Equatable {
   final int price;
   final String category;
   final DateTime? createdAt;
+  final DateTime? publishedAt;
   final int views;
   final String image;
   final AccountListingStatus status;
@@ -92,6 +94,7 @@ class AccountListing extends Equatable {
     price: price,
     category: category,
     createdAt: createdAt,
+    publishedAt: publishedAt,
     views: views,
     image: image,
     status: value,
@@ -112,6 +115,7 @@ class AccountListing extends Equatable {
     price,
     category,
     createdAt,
+    publishedAt,
     views,
     image,
     status,

@@ -74,6 +74,7 @@ class ApiAccountListingsRepository implements AccountListingsRepository {
             price: item.price ?? 0,
             category: item.categoryName,
             createdAt: item.createdAt,
+            publishedAt: item.publishedAt,
             views: item.viewCount,
             image: item.coverImage ?? '',
             status: status,

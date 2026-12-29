@@ -34,7 +34,7 @@ class ProductDetailSummary extends StatelessWidget {
     final locale = Localizations.localeOf(context).toLanguageTag();
     final listing = detail.listing;
     final price = listing.price;
-    final createdAt = listing.createdAt;
+    final postedAt = listing.postedAt;
     final tags = [
       ?listing.condition?.shortLabel(l10n),
       // Danh mục con cụ thể hơn (Điện thoại) nên ưu tiên hơn danh mục cha
@@ -110,10 +110,10 @@ class ProductDetailSummary extends StatelessWidget {
             spacing: 16,
             runSpacing: 6,
             children: [
-              if (createdAt != null)
+              if (postedAt != null)
                 _Meta(
                   icon: AppIcons.clock,
-                  text: TimeAgoFormatter.format(createdAt, l10n),
+                  text: TimeAgoFormatter.format(postedAt, l10n),
                 ),
             ],
           ),

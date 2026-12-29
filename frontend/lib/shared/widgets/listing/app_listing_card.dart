@@ -49,7 +49,7 @@ class AppListingCard extends StatelessWidget {
     final listing = item.listing;
     final locale = Localizations.localeOf(context).toLanguageTag();
     final price = listing.price;
-    final createdAt = listing.createdAt;
+    final postedAt = listing.postedAt;
     final distanceKm = showDistance ? item.distanceKm : null;
     final area = distanceKm == null
         ? item.areaLabel
@@ -88,12 +88,12 @@ class AppListingCard extends StatelessWidget {
                             cacheWidth: 480,
                           ),
                   ),
-                  if (createdAt != null)
+                  if (postedAt != null)
                     Positioned(
                       left: 8,
                       top: 8,
                       child: _Tag(
-                        label: TimeAgoFormatter.format(createdAt, l10n),
+                        label: TimeAgoFormatter.format(postedAt, l10n),
                       ),
                     ),
                   Positioned(
