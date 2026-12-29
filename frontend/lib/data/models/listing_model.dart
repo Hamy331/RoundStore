@@ -58,6 +58,7 @@ class ListingModel extends Equatable {
   final List<String> images;
   final int viewCount;
   final DateTime? createdAt;
+  final DateTime? publishedAt;
   final DateTime? updatedAt;
 
   /// Hết hạn hiển thị (null = tin cũ / chưa duyệt); quá hạn thì tin tự ẩn
@@ -119,6 +120,7 @@ class ListingModel extends Equatable {
     this.images = const [],
     this.viewCount = 0,
     this.createdAt,
+    this.publishedAt,
     this.updatedAt,
     this.expiresAt,
     this.paidCredits = 0,
@@ -144,6 +146,9 @@ class ListingModel extends Equatable {
   }) : _isPartner = isPartner;
 
   String? get coverImage => images.isEmpty ? null : images.first;
+
+  /// Cùng mốc thời gian với thứ tự "Mới nhất" của API, kể cả khi đăng lại.
+  DateTime? get postedAt => publishedAt ?? createdAt;
 
   static int? _parseMoney(Object? value) =>
       value is num ? value.toInt() : num.tryParse('$value')?.toInt();
@@ -183,6 +188,7 @@ class ListingModel extends Equatable {
       ],
       viewCount: (json['viewCount'] as num?)?.toInt() ?? 0,
       createdAt: DateTime.tryParse('${json['createdAt']}'),
+      publishedAt: DateTime.tryParse('${json['publishedAt']}'),
       updatedAt: DateTime.tryParse('${json['updatedAt']}'),
       expiresAt: DateTime.tryParse('${json['expiresAt']}'),
       paidCredits: (json['paidCredits'] as num?)?.toInt() ?? 0,
@@ -256,6 +262,7 @@ class ListingModel extends Equatable {
     images,
     viewCount,
     createdAt,
+    publishedAt,
     updatedAt,
     expiresAt,
     paidCredits,

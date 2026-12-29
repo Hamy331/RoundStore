@@ -36,7 +36,7 @@ class AppListingRowCard extends StatelessWidget {
     final listing = item.listing;
     final cover = listing.coverImage;
     final price = listing.price;
-    final createdAt = listing.createdAt;
+    final postedAt = listing.postedAt;
     final details = listing.condition?.shortLabel(l10n) ?? '';
     final big = imageSize >= 150;
 
@@ -69,7 +69,7 @@ class AppListingRowCard extends StatelessWidget {
                               cacheWidth: (imageSize * 2).round(),
                             ),
                     ),
-                    if (createdAt != null)
+                    if (postedAt != null)
                       Positioned(
                         left: 6,
                         top: 6,
@@ -80,7 +80,7 @@ class AppListingRowCard extends StatelessWidget {
                               vertical: 3,
                             ),
                             child: Text(
-                              TimeAgoFormatter.format(createdAt, l10n),
+                              TimeAgoFormatter.format(postedAt, l10n),
                               style: const TextStyle(
                                 fontSize: 10,
                                 color: Colors.white,

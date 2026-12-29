@@ -403,9 +403,10 @@ class _ListingRow extends StatelessWidget {
     final now = DateTime.now();
     final expired = item.isExpiredAt(now);
     final daysLeft = item.daysLeftAt(now);
+    final postedAt = item.publishedAt ?? item.createdAt;
     final meta = [
       if (item.category.isNotEmpty) item.category,
-      if (item.createdAt != null) l.accPosted(feedTime(l, item.createdAt!)),
+      if (postedAt != null) l.accPosted(feedTime(l, postedAt)),
       l.accViews(item.views),
     ].join(' · ');
     // Hạn hiển thị: tin đang hiện thì ngày hết hạn và số ngày còn lại,

@@ -129,7 +129,7 @@ class _NewReleaseCard extends StatelessWidget {
     final accent = PartnerAvatar.accentFor(partner?.id ?? listing.id);
     final price = listing.price;
     final cover = listing.coverImage;
-    final createdAt = listing.createdAt;
+    final postedAt = listing.postedAt;
 
     return SizedBox(
       width: expand ? null : width,
@@ -288,10 +288,10 @@ class _NewReleaseCard extends StatelessWidget {
                               ),
                             ),
                           ),
-                          if (createdAt != null)
+                          if (postedAt != null)
                             Text(
                               l10n.partnersListedDaysAgo(
-                                DateTime.now().difference(createdAt).inDays,
+                                DateTime.now().difference(postedAt).inDays,
                               ),
                               style: const TextStyle(
                                 fontSize: 11,

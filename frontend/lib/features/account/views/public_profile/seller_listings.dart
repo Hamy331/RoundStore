@@ -328,7 +328,7 @@ class _SellerListingsState extends State<SellerListings>
                 itemCount: _items.length,
                 itemBuilder: (_, index) {
                   final item = _items[index], listing = item.listing;
-                  final date = listing.createdAt;
+                  final date = listing.postedAt;
                   return Column(
                     children: [
                       InkWell(
